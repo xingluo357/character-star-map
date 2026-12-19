@@ -10,6 +10,13 @@
   const DATA_FILE_DB = 'character-star-map-files';
   const DATA_FILE_STORE = 'handles';
   const DATA_FILE_KEY = 'main-data';
+  const DATA_MIRROR_DB = 'character-star-map-data';
+  const DATA_MIRROR_STORE = 'state';
+  const DATA_MIRROR_KEY = 'current';
+  const SNAPSHOT_STORE = 'snapshots';
+  const SNAPSHOT_LIMIT = 8;
+  const BACKUP_REMIND_MS = 7 * 24 * 60 * 60 * 1000;
+  const LAST_BACKUP_KEY = 'character-star-map:last-backup';
   const UNGROUPED_ID = '__ungrouped__';
   const MAP_W = 1400;
   const MAP_H = 900;
@@ -466,6 +473,15 @@
       lastSyncAt: 0,
       warned: false,
     },
+    backup: {
+      available: true,
+      snapshots: [],
+      lastBackupAt: 0,
+      lastBackupKind: '',
+      snapshotAt: 0,
+      persistent: null,
+      busy: false,
+    },
   };
 
   function persistData() {
@@ -477,9 +493,10 @@
     } catch (err) {
       if (!state.hasUnsavedStorageWarning) {
         state.hasUnsavedStorageWarning = true;
-        setTimeout(() => toast('浏览器的本地存储不可用或已满，改动可能无法保留。请及时在「数据」里导出备份。', 'warn', 5200), 0);
+        setTimeout(() => toast('浏览器本地存储不可用或已满。已尝试写入本机自动备份，请尽快在「数据」里导出离线备份。', 'warn', 5200), 0);
       }
     }
+    scheduleDataMirror();
     scheduleDataFileSync();
   }
   function readStoredData() {
@@ -496,6 +513,337 @@
   }
   function setOnboarded() {
     try { localStorage.setItem(ONBOARD_KEY, '1'); } catch (err) { /* ignore */ }
+  }
+
+  /* =========================================================
+     本机自动备份：IndexedDB 镜像 + 最近若干份快照
+     说明：localStorage 仍是同步主存储；IndexedDB 是第二层保护，
+     用于浏览器本地存储被清理、配额不足或换到同一浏览器的另一天时恢复。
+     ========================================================= */
+  let mirrorWriteTimer = null;
+  let snapshotTimer = null;
+  let snapshotChain = Promise.resolve();
+  let snapshotPending = 0;
+
+  function readBackupMeta() {
+    try {
+      const raw = localStorage.getItem(LAST_BACKUP_KEY);
+      if (!raw) return { lastBackupAt: 0, lastBackupKind: '' };
+      const parsed = JSON.parse(raw);
+      return {
+        lastBackupAt: Number(parsed.lastBackupAt) || 0,
+        lastBackupKind: String(parsed.lastBackupKind || ''),
+      };
+    } catch (err) {
+      return { lastBackupAt: 0, lastBackupKind: '' };
+    }
+  }
+
+  function markBackup(kind = 'export') {
+    if (!state.backup) return;
+    state.backup.lastBackupAt = Date.now();
+    state.backup.lastBackupKind = kind;
+    try {
+      localStorage.setItem(LAST_BACKUP_KEY, JSON.stringify({
+        lastBackupAt: state.backup.lastBackupAt,
+        lastBackupKind: kind,
+      }));
+    } catch (err) { /* 主数据仍在内存/IndexedDB 中 */ }
+  }
+
+  function backupTimeText(ts) {
+    if (!ts) return '尚无';
+    const d = new Date(ts);
+    return d.toLocaleString('zh-CN', {
+      month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    });
+  }
+
+  function backupStatusInfo() {
+    const now = Date.now();
+    const last = state.backup.lastBackupAt;
+    const age = last ? Math.max(0, now - last) : null;
+    const stale = !last || age > BACKUP_REMIND_MS;
+    let text;
+    if (!last) text = '尚未手动导出离线备份；自动快照只在本浏览器内，清理浏览器数据仍可能丢失。';
+    else if (stale) text = `上次离线备份在 ${Math.max(1, Math.floor(age / (24 * 60 * 60 * 1000)))} 天前，建议重新导出一次。`;
+    else text = `最近离线备份：${backupTimeText(last)}。自动快照 ${state.backup.snapshots.length} 个。`;
+    return {
+      stale,
+      tone: stale ? 'warn' : 'ok',
+      text,
+      lastBackupAt: last,
+      lastBackupKind: state.backup.lastBackupKind,
+      snapshotAt: state.backup.snapshotAt,
+      snapshotCount: state.backup.snapshots.length,
+    };
+  }
+
+  function dataMirrorOpen() {
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) {
+        reject(new Error('IndexedDB 不可用'));
+        return;
+      }
+      const req = indexedDB.open(DATA_MIRROR_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(DATA_MIRROR_STORE)) db.createObjectStore(DATA_MIRROR_STORE);
+        if (!db.objectStoreNames.contains(SNAPSHOT_STORE)) db.createObjectStore(SNAPSHOT_STORE, { keyPath: 'id' });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IndexedDB 打开失败'));
+    });
+  }
+
+  async function dataMirrorRead() {
+    const db = await dataMirrorOpen();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(DATA_MIRROR_STORE, 'readonly');
+        const req = tx.objectStore(DATA_MIRROR_STORE).get(DATA_MIRROR_KEY);
+        req.onsuccess = () => resolve(req.result ? normalizeData(req.result) : null);
+        req.onerror = () => reject(req.error || new Error('IndexedDB 镜像读取失败'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async function dataMirrorWrite(data) {
+    const db = await dataMirrorOpen();
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(DATA_MIRROR_STORE, 'readwrite');
+        tx.objectStore(DATA_MIRROR_STORE).put(data, DATA_MIRROR_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB 镜像保存失败'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB 镜像保存被中止'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async function snapshotsRead() {
+    const db = await dataMirrorOpen();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(SNAPSHOT_STORE, 'readonly');
+        const req = tx.objectStore(SNAPSHOT_STORE).getAll();
+        req.onsuccess = () => resolve((req.result || []).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)));
+        req.onerror = () => reject(req.error || new Error('IndexedDB 快照读取失败'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async function snapshotRead(id) {
+    const db = await dataMirrorOpen();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(SNAPSHOT_STORE, 'readonly');
+        const req = tx.objectStore(SNAPSHOT_STORE).get(id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error || new Error('IndexedDB 快照读取失败'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async function snapshotWrite(snapshot) {
+    const db = await dataMirrorOpen();
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(SNAPSHOT_STORE, 'readwrite');
+        tx.objectStore(SNAPSHOT_STORE).put(snapshot);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB 快照保存失败'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB 快照保存被中止'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async function snapshotDelete(id) {
+    const db = await dataMirrorOpen();
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(SNAPSHOT_STORE, 'readwrite');
+        tx.objectStore(SNAPSHOT_STORE).delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB 快照清理失败'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB 快照清理被中止'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async function refreshBackupState() {
+    const meta = readBackupMeta();
+    state.backup.lastBackupAt = meta.lastBackupAt;
+    state.backup.lastBackupKind = meta.lastBackupKind;
+    try {
+      const snaps = await snapshotsRead();
+      state.backup.available = true;
+      state.backup.snapshots = snaps;
+      state.backup.snapshotAt = snaps.length ? (snaps[0].timestamp || 0) : 0;
+    } catch (err) {
+      state.backup.available = false;
+      state.backup.snapshots = [];
+    }
+    try {
+      if (navigator.storage && typeof navigator.storage.persisted === 'function') {
+        state.backup.persistent = await navigator.storage.persisted();
+      }
+    } catch (err) { state.backup.persistent = null; }
+  }
+
+  async function createSnapshot(reason = 'auto') {
+    const data = cloneData(state.data);
+    const snapshot = {
+      id: `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: Date.now(),
+      reason,
+      peopleCount: data.people.length,
+      constellationCount: data.constellations.length,
+      relationCount: data.relations.length,
+      data,
+    };
+    snapshotPending += 1;
+    const task = snapshotChain.then(async () => {
+      state.backup.busy = true;
+      try {
+        await snapshotWrite(snapshot);
+        let snaps = await snapshotsRead();
+        const overflow = snaps.slice(SNAPSHOT_LIMIT);
+        for (const old of overflow) {
+          try { await snapshotDelete(old.id); } catch (err) { /* 下次再清 */ }
+        }
+        snaps = snaps.slice(0, SNAPSHOT_LIMIT);
+        state.backup.snapshots = snaps;
+        state.backup.snapshotAt = snaps.length ? snaps[0].timestamp : 0;
+        state.backup.available = true;
+        return true;
+      } catch (err) {
+        state.backup.available = false;
+        return false;
+      } finally {
+        state.backup.busy = false;
+        snapshotPending = Math.max(0, snapshotPending - 1);
+      }
+    });
+    snapshotChain = task.catch(() => false);
+    return task;
+  }
+
+  function scheduleDataMirror() {
+    if (state.backup.available === false) return;
+    if (mirrorWriteTimer) clearTimeout(mirrorWriteTimer);
+    mirrorWriteTimer = setTimeout(() => {
+      mirrorWriteTimer = null;
+      dataMirrorWrite(cloneData(state.data)).then(() => {
+        state.backup.available = true;
+      }).catch(() => {
+        state.backup.available = false;
+      });
+    }, 250);
+    if (snapshotTimer) clearTimeout(snapshotTimer);
+    snapshotTimer = setTimeout(() => {
+      snapshotTimer = null;
+      if (!snapshotPending) createSnapshot('auto').catch(() => {});
+    }, 1200);
+  }
+
+  async function saveSnapshotNow() {
+    if (state.backup.busy) {
+      toast('正在保存自动备份，请稍候。', 'info', 2000);
+      return;
+    }
+    const ok = await createSnapshot('manual');
+    if (ok) {
+      toast('已保存一份本机自动备份快照。', 'success', 2600);
+      if (state.modal && state.modal.type === 'data') renderModal();
+    } else {
+      toast('无法保存本机快照，请改用导出 JSON / .env 备份。', 'warn', 3400);
+    }
+  }
+
+  async function requestPersistentStorage() {
+    if (!navigator.storage || typeof navigator.storage.persist !== 'function') {
+      state.backup.persistent = false;
+      toast('当前浏览器不支持申请持久存储。请定期导出 JSON / .env 备份。', 'warn', 3200);
+      return;
+    }
+    try {
+      if (typeof navigator.storage.persisted === 'function' && await navigator.storage.persisted()) {
+        state.backup.persistent = true;
+        toast('浏览器已为本应用启用持久存储。', 'success', 2400);
+      } else {
+        const granted = await navigator.storage.persist();
+        state.backup.persistent = !!(granted && (typeof navigator.storage.persisted !== 'function' || await navigator.storage.persisted()));
+        toast(granted ? '已请求持久存储，浏览器会尽量保留本应用数据。' : '浏览器没有授予持久存储。请定期导出备份。', granted ? 'success' : 'warn', 3000);
+      }
+    } catch (err) {
+      state.backup.persistent = false;
+      toast('申请持久存储失败。请定期导出 JSON / .env 备份。', 'warn', 3200);
+    }
+    if (state.modal && state.modal.type === 'data') renderModal();
+  }
+
+  function snapshotReasonLabel(reason) {
+    return ({
+      auto: '自动保存',
+      manual: '手动快照',
+      'before-replace': '替换前',
+      'before-import': '导入前',
+      'before-restore': '恢复前',
+      'before-delete': '删除前',
+    })[reason] || '自动快照';
+  }
+
+  function restoreSnapshotPrompt(id) {
+    if (!ensureEdit()) return;
+    const snapshot = state.backup.snapshots.find((s) => s.id === id);
+    if (!snapshot) {
+      toast('找不到这个快照，可能已被清理。', 'warn');
+      return;
+    }
+    confirmModal({
+      eyebrow: '恢复快照',
+      title: '恢复这个自动备份？',
+      text: `将恢复到 ${backupTimeText(snapshot.timestamp)} 的数据（${snapshot.peopleCount} 人、${snapshot.constellationCount} 个星座）。当前浏览器中的数据会被替换。`,
+      detail: '恢复前会先保存一份“恢复前”快照，之后仍可找回来。若已绑定 .env 数据文件，它会随当前数据自动同步。',
+      confirmLabel: '恢复快照',
+      onConfirm: () => restoreSnapshot(id),
+    });
+  }
+
+  async function restoreSnapshot(id) {
+    try {
+      const snapshot = await snapshotRead(id);
+      if (!snapshot || !snapshot.data) {
+        toast('这个快照已不可用。', 'warn');
+        return;
+      }
+      await createSnapshot('before-restore');
+      state.data = normalizeData(snapshot.data);
+      state.activeId = 'all';
+      state.selectedPersonId = null;
+      state.selectedContextId = null;
+      state.linking = null;
+      state.zoom = { scale: 1, tx: 0, ty: 0 };
+      state.demoBannerVisible = !!(state.data.meta && state.data.meta.demo && !getOnboarded());
+      persistData();
+      renderAll({ animate: true });
+      toast('已恢复自动备份快照。', 'success', 3000);
+    } catch (err) {
+      toast('恢复快照失败，数据没有被替换。', 'warn', 3200);
+    }
   }
 
   /* =========================================================
@@ -536,6 +884,7 @@
 
   function downloadEnvFile() {
     downloadText(DATA_FILE_NAME, envFileText(), 'text/plain;charset=utf-8');
+    markBackup('env');
     toast('已导出 star-map.env（含全部人物资料，请勿上传到 GitHub）。', 'success', 3400);
   }
 
@@ -951,7 +1300,7 @@
     return positions;
   }
 
-  function groupPairsForView(group) {
+  function groupPairsForView(group, sparse = false) {
     const members = group.members;
     const n = members.length;
     if (group.virtual || n < 2) return [];
@@ -972,7 +1321,7 @@
         relationId: rel ? rel.id : null,
       });
     }
-    if (n <= 14) {
+    if (!sparse && n <= 14) {
       for (let i = 0; i < n; i += 1) {
         for (let j = i + 1; j < n; j += 1) add(members[i].personId, members[j].personId);
       }
@@ -1058,9 +1407,10 @@
     const color = group.color;
     const stars = layoutStars(group.members, inner, group.id);
     const starById = new Map(stars.map((s) => [s.personId, s]));
-    const pairs = groupPairsForView(group);
+    const sparse = !!opts.dense;
+    const pairs = groupPairsForView(group, sparse);
     const focusId = opts.focusId || null;
-    const showContextLabels = !group.virtual && group.members.length <= 3 && !!group.defaultRelation;
+    const showContextLabels = !sparse && !group.virtual && group.members.length <= 3 && !!group.defaultRelation;
     let edges = '';
     let labels = '';
     for (const pair of pairs) {
@@ -1151,6 +1501,14 @@
     return out;
   }
 
+  function isDenseGraph(views = null) {
+    const peopleCount = state.data.people.length;
+    const groupCount = state.data.constellations.length;
+    const relationCount = state.data.relations.length;
+    const visibleNodes = (views || []).reduce((sum, g) => sum + g.members.length, 0);
+    return peopleCount >= 120 || groupCount >= 24 || relationCount >= 400 || visibleNodes >= 160;
+  }
+
   function renderMap(options = {}) {
     const svg = $('#mapSvg');
     const allView = state.activeId === 'all';
@@ -1158,6 +1516,7 @@
       star.setAttribute('tabindex', '-1');
     }
     const views = allView ? getGroupViews() : [getGroupView(state.activeId)].filter(Boolean);
+    const dense = isDenseGraph(views);
     const selectedPerson = state.selectedPersonId ? personById(state.selectedPersonId) : null;
     const selectedId = selectedPerson ? selectedPerson.id : null;
     const coSet = new Set();
@@ -1211,6 +1570,7 @@
         codeSize,
         labelMaxWidth,
         labelFontSize,
+        dense,
       });
       edges += parts.edges;
       labels += parts.labels;
@@ -1236,6 +1596,7 @@
       `<g class="nodes">${nodes}</g>` +
       `</g>`;
     state.lastPositions = allPositions;
+    svg.classList.toggle('is-dense', dense);
     if (options.animate) {
       svg.classList.remove('map-animate');
       void svg.getBoundingClientRect();
@@ -1252,9 +1613,10 @@
     }
     const hint = $('#mapHint');
     if (hint) {
+      const denseNote = dense ? ' · 数据较多，已精简关系线与标签' : '';
       if (state.linking) hint.textContent = '依次点击两颗星完成连线 · 按 Esc 取消';
-      else if (state.mode === 'edit') hint.textContent = '拖拽平移 · 滚轮缩放 · 点击星星编辑资料，或点关系标签修改';
-      else hint.textContent = '拖拽平移 · 滚轮缩放 · 点击星星查看资料';
+      else if (state.mode === 'edit') hint.textContent = `拖拽平移 · 滚轮缩放 · 点击星星编辑资料，或点关系标签修改${denseNote}`;
+      else hint.textContent = `拖拽平移 · 滚轮缩放 · 点击星星查看资料${denseNote}`;
     }
     const svgNode = $('#mapSvg');
     if (svgNode) svgNode.classList.toggle('is-linking', !!state.linking);
@@ -1617,6 +1979,81 @@
   /* =========================================================
      右侧检查器
      ========================================================= */
+  function backupNoticeHtml() {
+    const b = backupStatusInfo();
+    return `<button class="backup-notice${b.stale ? ' is-warn' : ''}" type="button" data-action="open-data">` +
+      icon(b.stale ? 'i-lock' : 'i-check') +
+      `<span class="backup-notice-main"><b>${b.stale ? '该做一次离线备份了' : '本机已有备份保护'}</b><small>${esc(b.text)}</small></span>` +
+      `<span class="backup-notice-go">数据 →</span>` +
+      `</button>`;
+  }
+
+  function relationshipInsights() {
+    const people = state.data.people;
+    const memberCounts = new Map();
+    for (const g of getGroupViews()) {
+      for (const m of g.members) memberCounts.set(m.personId, (memberCounts.get(m.personId) || 0) + 1);
+    }
+    const explicitCounts = new Map();
+    for (const r of state.data.relations) {
+      explicitCounts.set(r.fromId, (explicitCounts.get(r.fromId) || 0) + 1);
+      explicitCounts.set(r.toId, (explicitCounts.get(r.toId) || 0) + 1);
+    }
+    const multi = [];
+    const active = [];
+    const isolated = [];
+    for (const person of people) {
+      const memberships = getMemberships(person.id);
+      const explicit = explicitCounts.get(person.id) || 0;
+      if (memberships.length >= 2) multi.push({ person, memberships, explicit });
+      if (explicit > 0) active.push({ person, count: explicit, memberships });
+      if (memberships.length <= 1 && explicit === 0) isolated.push({ person, memberships });
+    }
+    multi.sort((a, b) => b.memberships.length - a.memberships.length || b.explicit - a.explicit || a.person.name.localeCompare(b.person.name));
+    active.sort((a, b) => b.count - a.count || a.person.name.localeCompare(b.person.name));
+    isolated.sort((a, b) => a.memberships.length - b.memberships.length || a.person.name.localeCompare(b.person.name));
+    return { multi, active, isolated };
+  }
+
+  function insightRowsHtml(items, metaFn, limit = 4) {
+    return items.slice(0, limit).map(({ person }) =>
+      `<button class="insight-row" type="button" data-action="select-person" data-person-id="${esc(person.id)}" style="--c:${personColor(person.id)}">` +
+      `<span class="insight-dot"></span><span class="insight-name">${esc(person.name)}</span><span class="insight-code">${esc(person.code)}</span>` +
+      `<span class="insight-meta">${esc(metaFn(person))}</span>` +
+      `</button>`
+    ).join('');
+  }
+
+  function insightSectionHtml(insights) {
+    const multiRows = insightRowsHtml(insights.multi, (p) => {
+      const ms = getMemberships(p.id);
+      return `${ms.length} 个星座 · ${ms.slice(0, 2).map((x) => x.constellation.name).join('、')}${ms.length > 2 ? '…' : ''}`;
+    });
+    const activeRows = insightRowsHtml(insights.active.map((x) => ({ person: x.person })), (p) => {
+      const count = state.data.relations.filter((r) => r.fromId === p.id || r.toId === p.id).length;
+      return `${count} 条显式关系`;
+    }, 3);
+    const isolatedRows = insightRowsHtml(insights.isolated, (p) => {
+      const ms = getMemberships(p.id);
+      return ms.length ? `仅在「${ms[0].constellation.name}」` : '尚未加入星座';
+    }, 3);
+    const more = (list, limit, unit = '位') => list.length > limit ? `<span class="insight-more">另有 ${list.length - limit} ${unit}未列出</span>` : '';
+    const groups = [];
+    if (insights.multi.length) groups.push(`<div class="insight-group"><div class="insight-group-head"><b>跨星座桥接</b><span>同时出现在多个星座的人</span></div><div class="insight-list">${multiRows}</div>${more(insights.multi, 4)}</div>`);
+    if (insights.active.length) groups.push(`<div class="insight-group"><div class="insight-group-head"><b>显式关系最多</b><span>被你单独标注的关系数</span></div><div class="insight-list">${activeRows}</div>${more(insights.active, 3)}</div>`);
+    if (insights.isolated.length) groups.push(`<div class="insight-group"><div class="insight-group-head"><b>可能是孤星</b><span>只在 1 个星座且没有显式关系</span></div><div class="insight-list">${isolatedRows}</div>${more(insights.isolated, 3)}</div>`);
+    return `<section class="inspector-section insight-section">` +
+      `<div class="section-head"><h3 class="section-title">关系洞察</h3><span class="section-note">本机即时计算</span></div>` +
+      `<div class="insight-stats">` +
+      `<div><b>${insights.multi.length}</b><span>跨星座人物</span></div>` +
+      `<div><b>${insights.active.length}</b><span>有显式关系</span></div>` +
+      `<div><b>${insights.isolated.length}</b><span>较少连接</span></div>` +
+      `</div>` +
+      (groups.length ? groups.join('') : `<p class="section-empty">数据还不多，添加几个人和星座后，这里会自动发现跨星座成员和连接关系。</p>`) +
+      `<p class="inspector-tip"><b>怎么读：</b>「跨星座桥接」是连接不同圈子的关键人物；「显式关系最多」代表你标注最多的关系；「孤星」只是提示，不代表不重要。</p>` +
+      `</section>`;
+  }
+
   function renderOverviewInspector() {
     const groups = getGroupViews();
     const groupRows = groups.map((g) => {
@@ -1641,6 +2078,7 @@
         `</button>`;
     }).join('');
     const more = people.length > limit ? `<div class="section-empty">还有 ${people.length - limit} 位人物未列出，请用顶部搜索按姓名或编号查找。</div>` : '';
+    const insights = relationshipInsights();
     return `<div class="overview">` +
       `<div class="inspector-head">` +
       `<div><div class="eyebrow">STAR ATLAS</div><h2>关系星图</h2><p>点击一颗星，查看或编辑这个人的资料与关系。</p></div>` +
@@ -1654,6 +2092,8 @@
       `<div class="stat-card"><div class="stat-value">${state.data.constellations.length}</div><div class="stat-label">星座</div></div>` +
       `<div class="stat-card"><div class="stat-value">${totalRelationCount()}</div><div class="stat-label">星座内关系</div></div>` +
       `</div>` +
+      backupNoticeHtml() +
+      (people.length ? insightSectionHtml(insights) : '') +
       `<section class="inspector-section">` +
       `<div class="section-head"><h3 class="section-title">星座</h3><span class="section-note">${groups.length} 个</span></div>` +
       (groupRows ? `<div class="member-list">${groupRows}</div>` : `<div class="section-empty">还没有星座。在编辑模式下新建一个星座，就可以把人物放进同一片星空。</div>`) +
@@ -2332,10 +2772,12 @@
       data: state.data,
     };
     downloadText(`人物星图-全部数据-${dateStamp()}.json`, JSON.stringify(payload, null, 2));
+    markBackup('json');
     toast('已导出全部数据 JSON。', 'success', 2600);
   }
   function exportAllCsv() {
     downloadText(`人物星图-全部人物-${dateStamp()}.csv`, `\uFEFF${buildAllCsv()}`, 'text/csv;charset=utf-8');
+    markBackup('csv');
     toast('已导出全部人物 CSV。', 'success', 2600);
   }
   function downloadTemplateCsv() {
@@ -2974,7 +3416,7 @@
     reader.readAsText(file, 'utf-8');
   }
 
-  function confirmPendingImport() {
+  async function confirmPendingImport() {
     if (!state.modal || state.modal.type !== 'data' || state.modal.stage !== 'preview' || !state.modal.parsed) return;
     const mode = state.modal.mode || 'merge';
     let result;
@@ -2985,6 +3427,7 @@
       renderModal();
       return;
     }
+    createSnapshot('before-import').catch(() => {});
     state.data = result.target;
     state.data.meta.demo = false;
     setOnboarded();
@@ -3071,6 +3514,47 @@
     return { tone: 'ok', text: `已绑定 ${f.name || DATA_FILE_NAME}${when}。之后的数据修改会自动写入。` };
   }
 
+  function dataBackupSectionHtml(edit) {
+    const b = backupStatusInfo();
+    const persistent = state.backup.persistent === true
+      ? '已启用浏览器持久存储'
+      : state.backup.persistent === false
+        ? '未启用持久存储，数据仍可能被浏览器回收'
+        : '暂未获取持久存储状态';
+    const snaps = (state.backup.snapshots || []).slice(0, 5);
+    const rows = snaps.map((s) => {
+      const actions = edit
+        ? `<button class="btn btn-soft btn-sm" type="button" data-action="restore-snapshot" data-snapshot-id="${esc(s.id)}">${icon('i-arrow-left')}恢复</button>`
+        : '';
+      return `<div class="snapshot-row">` +
+        `<span class="snapshot-main"><b>${backupTimeText(s.timestamp)} · ${esc(snapshotReasonLabel(s.reason))}</b><small>${s.peopleCount || 0} 人 · ${s.constellationCount || 0} 个星座 · ${s.relationCount || 0} 条显式关系</small></span>` +
+        actions +
+        `</div>`;
+    }).join('');
+    const snapList = rows
+      ? `<div class="snapshot-list">${rows}</div>`
+      : `<p class="field-hint">${state.backup.available ? '还没有本机快照。编辑并保存后会自动生成，也可以立即保存一份。' : '当前浏览器无法使用本机自动备份（IndexedDB 不可用），请定期导出 JSON / .env。'}</p>`;
+    const actions = edit
+      ? `<div class="data-actions">` +
+        `<button class="btn btn-primary" type="button" data-action="save-snapshot">${icon('i-data')}立即保存快照</button>` +
+        `<button class="btn btn-soft" type="button" data-action="request-persistent">${icon('i-lock')}申请持久存储</button>` +
+        `</div>`
+      : '';
+    return `<section class="data-section backup-section">` +
+      `<h3>本机自动备份与恢复</h3>` +
+      `<p>除了 localStorage 和本地 .env 文件，应用会在本浏览器的 IndexedDB 中自动保存最近 ${SNAPSHOT_LIMIT} 份快照，用于误删、配额不足或本地存储被清理后的恢复。</p>` +
+      `<div class="backup-summary">` +
+      `<div class="backup-summary-item"><b>最近离线备份</b><span>${b.lastBackupAt ? backupTimeText(b.lastBackupAt) : '尚未导出'}</span></div>` +
+      `<div class="backup-summary-item"><b>最近自动快照</b><span>${b.snapshotAt ? backupTimeText(b.snapshotAt) : '尚无'}（${b.snapshotCount} 份）</span></div>` +
+      `<div class="backup-summary-item"><b>存储保护</b><span>${esc(persistent)}</span></div>` +
+      `</div>` +
+      `<p class="data-file-status is-${b.tone}">${icon(b.stale ? 'i-lock' : 'i-check')}<span>${esc(b.text)}</span></p>` +
+      snapList +
+      actions +
+      `<p class="data-note">${icon('i-lock')}<span>自动快照和 localStorage 都只保存在本浏览器中；换浏览器、换设备或清理浏览器数据前，仍请导出 JSON / .env 离线备份。恢复快照前会先保存一份“恢复前”快照。</span></p>` +
+      `</section>`;
+  }
+
   function renderDataModal() {
     const m = state.modal;
     if (m.stage === 'preview') return renderImportPreviewModal();
@@ -3078,14 +3562,14 @@
     const viewNote = edit ? '' : `<div class="view-only-note">${icon('i-eye')}<span>当前为查看模式（只读）。仍然可以导出 JSON / CSV / .env 和生成 PDF；导入、载入示例和清空数据需要切换到编辑模式。</span></div>`;
     const exportSection = `<section class="data-section">` +
       `<h3>导出与备份</h3>` +
-      `<p>JSON 是完整备份，包含所有人物、星座与显式关系；.env 是本应用的本地数据文件（已被 Git 忽略）；CSV 便于在表格软件里查看和批量编辑。</p>` +
+      `<p>JSON 是完整离线备份，包含所有人物、星座与显式关系；.env 是本应用的本地数据文件（已被 Git 忽略）；CSV 便于在表格软件里查看和批量编辑。导出 JSON / .env 会更新离线备份时间。</p>` +
       `<div class="data-actions">` +
       `<button class="btn btn-primary" type="button" data-action="export-all-json">${icon('i-download')}导出全部 JSON</button>` +
       `<button class="btn btn-soft" type="button" data-action="export-all-csv">${icon('i-download')}导出全部 CSV</button>` +
       `<button class="btn btn-soft" type="button" data-action="download-env">${icon('i-download')}下载 .env 数据文件</button>` +
       `<button class="btn btn-soft" type="button" data-action="download-template">${icon('i-download')}下载 CSV 模板</button>` +
       `</div>` +
-      `<p class="data-note">${icon('i-lock')}<span>数据保存在当前浏览器和（如已绑定的）本地 .env 文件中，不会上传到服务器。换浏览器、清理缓存或换设备前请先导出备份。</span></p>` +
+      `<p class="data-note">${icon('i-lock')}<span>数据保存在当前浏览器（含本机自动快照）和（如已绑定的）本地 .env 文件中，不会上传到服务器。换浏览器、清理缓存或换设备前请先导出离线备份。</span></p>` +
       `</section>`;
     const dataFile = state.dataFile;
     const statusInfo = dataFileStatusInfo();
@@ -3135,7 +3619,8 @@
       `<button class="btn btn-danger" type="button" data-action="clear-all">${icon('i-trash')}清空全部数据</button>` +
       `</div>` +
       `</section>`;
-    const body = `<div class="data-body">${viewNote}${exportSection}${dataFileSection}${importSection}${dangerSection}</div>`;
+    const backupSection = dataBackupSectionHtml(edit);
+    const body = `<div class="data-body">${viewNote}${backupSection}${exportSection}${dataFileSection}${importSection}${dangerSection}</div>`;
     return modalChrome({
       eyebrow: 'DATA',
       title: '数据',
@@ -4051,7 +4536,10 @@
       detail: `星座里的 ${c.members.length} 位成员不会被删除，但他们在这个星座里的显式关系会一起删除。`,
       confirmLabel: '删除星座',
       danger: true,
-      onConfirm: () => removeConstellation(cid),
+      onConfirm: () => {
+        createSnapshot('before-delete').catch(() => {});
+        removeConstellation(cid);
+      },
     });
   }
 
@@ -4065,7 +4553,10 @@
       detail: 'TA 会从所有星座中移除，所有与 TA 有关的显式关系也会一起删除。',
       confirmLabel: '删除人物',
       danger: true,
-      onConfirm: () => removePersonById(pid),
+      onConfirm: () => {
+        createSnapshot('before-delete').catch(() => {});
+        removePersonById(pid);
+      },
     });
   }
 
@@ -4082,7 +4573,10 @@
       detail: '只删除当前星座里的显式关系，同星座的默认情境关系仍然保留。',
       confirmLabel: '删除关系',
       danger: true,
-      onConfirm: () => removeRelationById(rid),
+      onConfirm: () => {
+        createSnapshot('before-delete').catch(() => {});
+        removeRelationById(rid);
+      },
     });
   }
 
@@ -4098,7 +4592,10 @@
       detail: 'TA 的人物资料和其他星座不受影响；仅删除 TA 在这个星座里的角色和显式关系。',
       confirmLabel: '移除成员',
       danger: true,
-      onConfirm: () => removeMembership(cid, pid),
+      onConfirm: () => {
+        createSnapshot('before-delete').catch(() => {});
+        removeMembership(cid, pid);
+      },
     });
   }
 
@@ -4112,6 +4609,7 @@
       confirmLabel: '载入示例',
       danger: true,
       onConfirm: () => {
+        createSnapshot('before-replace').catch(() => {});
         state.data = buildDemoData();
         state.activeId = 'all';
         state.selectedPersonId = null;
@@ -4137,6 +4635,7 @@
       confirmLabel: '清空全部',
       danger: true,
       onConfirm: () => {
+        createSnapshot('before-delete').catch(() => {});
         state.data = emptyData();
         state.activeId = 'all';
         state.selectedPersonId = null;
@@ -4522,6 +5021,18 @@
         break;
       case 'download-env':
         downloadEnvFile();
+        break;
+      case 'open-data':
+        if (!state.modal) openDataModal();
+        break;
+      case 'save-snapshot':
+        if (ensureEdit()) saveSnapshotNow();
+        break;
+      case 'request-persistent':
+        requestPersistentStorage();
+        break;
+      case 'restore-snapshot':
+        if (ensureEdit()) restoreSnapshotPrompt(target.getAttribute('data-snapshot-id'));
         break;
       case 'bind-data-file':
         if (ensureEdit()) bindDataFile();
@@ -4951,32 +5462,43 @@
 
   async function init() {
     const stored = readStoredData();
+    let mirrorData = null;
+    try { mirrorData = await dataMirrorRead(); } catch (err) { state.backup.available = false; }
     let fileData = null;
     try {
       fileData = await restoreDataFile();
     } catch (err) {
       fileData = null;
     }
-    const storedIsDemo = !!(stored && stored.meta && stored.meta.demo);
-    const fileIsReal = !!(fileData && fileData.meta && !fileData.meta.demo);
-    const fileNewer = !!(fileData && (!stored
-      || (storedIsDemo && fileIsReal)
-      || Number(fileData.meta && fileData.meta.updatedAt || 0) > Number(stored.meta && stored.meta.updatedAt || 0)));
-    if (fileData && fileNewer) {
-      state.data = fileData;
+    const candidates = [
+      { data: stored, source: 'local' },
+      { data: fileData, source: 'env' },
+      { data: mirrorData, source: 'mirror' },
+    ].filter((c) => !!c.data);
+    const real = candidates.filter((c) => !(c.data.meta && c.data.meta.demo));
+    const pool = real.length ? real : candidates;
+    const chosen = pool.reduce((best, cur) => {
+      if (!best) return cur;
+      const bestTime = Number(best.data.meta && best.data.meta.updatedAt || 0);
+      const curTime = Number(cur.data.meta && cur.data.meta.updatedAt || 0);
+      return curTime > bestTime ? cur : best;
+    }, null);
+    if (chosen) {
+      state.data = chosen.data;
       state.demoBannerVisible = !!(state.data.meta && state.data.meta.demo && !getOnboarded());
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.data)); } catch (err) { /* ignore */ }
-    } else if (stored) {
-      state.data = stored;
-      state.demoBannerVisible = !!state.data.meta.demo && !getOnboarded();
+      if (chosen.source !== 'local') {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.data)); } catch (err) { /* ignore */ }
+      }
     } else {
       state.data = buildDemoData();
       state.demoBannerVisible = true;
-      persistData();
     }
+    await refreshBackupState();
     bindEvents();
     renderAll({ animate: true });
-    if (state.dataFile.handle && state.dataFile.status === 'ready' && !(fileData && fileNewer)) scheduleDataFileSync();
+    if (!chosen) persistData();
+    else dataMirrorWrite(cloneData(state.data)).catch(() => {});
+    if (state.dataFile.handle && state.dataFile.status === 'ready' && !(chosen && chosen.source === 'env')) scheduleDataFileSync();
   }
 
   window.__starMap = {
@@ -5004,6 +5526,11 @@
     parseEnvFile,
     downloadEnvFile,
     persistData,
+    getInsights: relationshipInsights,
+    saveSnapshotNow,
+    restoreSnapshot,
+    snapshotsRead,
+    dataMirrorRead,
   };
 
   init();

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /* 人物星图真实浏览器 E2E：Node 静态服务 + Chrome CDP（无第三方依赖）。
    覆盖：加载、搜索、双模式、添加人物、实时字段校验、星座与关系 CRUD、
-   导出、粘贴/文件导入、JSON 合并、地图缩放拖拽、PDF、.env 数据文件、刷新持久化、file:// 打开。 */
+   导出、粘贴/文件导入、JSON 合并、地图缩放拖拽、PDF、.env 数据文件、刷新持久化、file:// 打开、
+   IndexedDB 自动备份/快照恢复、关系洞察与大数据量精简星图。 */
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1088,6 +1089,142 @@ async function run() {
     assert(off.errors.length === 0, `离线打开无页面错误：${off.errors.join(' | ')}`);
     await sleep(800);
     await screenshot('09-file-open.png');
+  });
+
+  /* ---------- 16. 数据可靠性、备份、洞察与规模模式 ---------- */
+  await step('本机自动备份、快照恢复与关系洞察', async () => {
+    await boot(baseUrl);
+    await sleep(500);
+    const overview = await evaluate(`(() => ({
+      notice: !!document.querySelector('#inspector .backup-notice'),
+      insights: !!document.querySelector('#inspector .insight-section'),
+      insightText: document.querySelector('#inspector .insight-section') ? document.querySelector('#inspector .insight-section').innerText : '',
+      snapshots: window.__starMap.state.backup.snapshots.length,
+    }))()`);
+    assert(overview.notice, '概览应显示备份提示入口');
+    assert(overview.insights, '概览应显示关系洞察');
+    assert(overview.insightText.includes('跨星座桥接'), '洞察应包含跨星座桥接信息');
+    await screenshot('10-backup-insights.png');
+
+    await waitFor(async () => evaluate(`!window.__starMap.state.backup.busy`), '自动快照空闲', 8000);
+    const snap = await evaluate(`(async () => {
+      const s = window.__starMap.state;
+      await window.__starMap.saveSnapshotNow();
+      const snapshot = s.backup.snapshots.find((x) => x.reason === 'manual');
+      const p = s.data.people.find((x) => x.code === 'P001');
+      if (!snapshot || !p) return { error: 'no snapshot or person' };
+      window.__snapId = snapshot.id;
+      window.__snapNote = p.notes;
+      window.__snapCounts = { people: s.data.people.length, constellations: s.data.constellations.length, relations: s.data.relations.length };
+      window.__starMap.selectPerson(p.id);
+      const inp = document.querySelector('#inspector [data-person-field="notes"]');
+      if (!inp) return { error: 'no notes input' };
+      inp.value = 'SNAPSHOT_CHANGED';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      return { snap: snapshot.id, changed: p.notes === 'SNAPSHOT_CHANGED' };
+    })()`);
+    assert(!snap.error && snap.changed, `应能保存手动快照并修改备注 ${snap.error || ''}`);
+
+    await evaluate(`__t.click('#btnData')`);
+    await sleep(250);
+    await evaluate(`(() => {
+      const body = document.querySelector('#modalRoot .modal-body');
+      const overlay = document.querySelector('#modalRoot .modal-overlay');
+      if (body) body.scrollTop = 0;
+      if (overlay) overlay.scrollTop = 0;
+      return true;
+    })()`);
+    await screenshot('11-data-backup.png');
+    const confirmOpen = await evaluate(`(() => {
+      const btn = document.querySelector('#modalRoot [data-action="restore-snapshot"][data-snapshot-id="' + window.__snapId + '"]');
+      if (!btn) return false;
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      return !!document.querySelector('#modalRoot [data-action="confirm-ok"]');
+    })()`);
+    assert(confirmOpen, '数据面板应能打开快照恢复确认');
+    await evaluate(`__t.click('#modalRoot [data-action="confirm-ok"]')`);
+    await waitFor(async () => evaluate(`(() => {
+      const s = window.__starMap.state;
+      const p = s.data.people.find((x) => x.code === 'P001');
+      return !s.backup.busy && p && p.notes === window.__snapNote;
+    })()`), '快照恢复完成', 10000);
+    const restored = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const p = s.data.people.find((x) => x.code === 'P001');
+      return {
+        note: p.notes, modalOpen: !!document.querySelector('#modalRoot .modal'),
+        counts: { people: s.data.people.length, constellations: s.data.constellations.length, relations: s.data.relations.length },
+        snapshots: s.backup.snapshots.length,
+      };
+    })()`);
+    assert(restored.note === await evaluate(`window.__snapNote`), '恢复快照后资料应回到保存时');
+    assert(!restored.modalOpen, '快照恢复确认后弹窗应关闭');
+    assert(JSON.stringify(restored.counts) === await evaluate(`JSON.stringify(window.__snapCounts)`), '恢复快照不应丢失人物/星座/关系');
+
+    await waitFor(async () => evaluate(`(async () => {
+      const s = window.__starMap.state;
+      const mirror = await window.__starMap.dataMirrorRead();
+      return !!mirror && mirror.people.length === s.data.people.length && mirror.meta.updatedAt === s.data.meta.updatedAt;
+    })()`), 'IndexedDB 镜像同步', 8000);
+    const before = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const p = s.data.people.find((x) => x.code === 'P001');
+      return { people: s.data.people.length, constellations: s.data.constellations.length, relations: s.data.relations.length, note: p.notes };
+    })()`);
+    await evaluate(`localStorage.removeItem(${JSON.stringify(STORAGE_KEY)})`);
+    await send('Page.reload', { ignoreCache: true });
+    await waitFor(async () => evaluate(`!!(window.__starMap && window.__starMap.state && document.querySelectorAll('#mapSvg .star-node').length)`), '清空 localStorage 后从 IndexedDB 恢复');
+    const recovered = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const p = s.data.people.find((x) => x.code === 'P001');
+      return {
+        people: s.data.people.length, constellations: s.data.constellations.length, relations: s.data.relations.length,
+        note: p ? p.notes : '', stored: !!localStorage.getItem(${JSON.stringify(STORAGE_KEY)}),
+        mirror: !!window.__starMap.dataMirrorRead,
+      };
+    })()`);
+    assert(recovered.people === before.people && recovered.constellations === before.constellations && recovered.relations === before.relations, 'localStorage 被清空后应从 IndexedDB 镜像恢复数据');
+    assert(recovered.note === before.note, '恢复后的资料内容应与镜像一致');
+    assert(recovered.stored, '恢复后应重新写回 localStorage');
+    results.artifacts.backup = { snapshotRestored: restored.snapshots, localStorageRecovered: true, people: recovered.people };
+    log(`自动备份：快照恢复通过；清空 localStorage 后从 IndexedDB 恢复 ${recovered.people} 人`);
+
+    await waitFor(async () => evaluate(`!window.__starMap.state.backup.busy`), '快照空闲（密集模式测试前）', 8000);
+    const dense = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      window.__savedE2EData = s.data;
+      const ppl = [];
+      for (let i = 1; i <= 125; i += 1) {
+        ppl.push({ id: 'dense_' + i, name: '密集成员' + i, code: 'D' + String(i).padStart(3, '0'), birthDate: '', personality: '', role: '成员', notes: '' });
+      }
+      const members = ppl.map((p, i) => ({ personId: p.id, role: i === 0 ? '核心' : '成员' }));
+      s.data = {
+        people: ppl,
+        constellations: [{ id: 'dense_constellation', name: '密集星座E2E', type: 'class', color: '#7fe3dc', defaultRelation: '同学', description: 'dense', members }],
+        relations: [],
+        meta: Object.assign({}, s.data.meta, { demo: false }),
+      };
+      s.activeId = 'all'; s.selectedPersonId = null; s.selectedContextId = null; s.linking = null; s.zoom = { scale: 1, tx: 0, ty: 0 };
+      window.__starMap.renderAll({ animate: false });
+      const out = {
+        dense: document.querySelector('#mapSvg').classList.contains('is-dense'),
+        nodes: document.querySelectorAll('#mapSvg .star-node').length,
+        codeDisplay: getComputedStyle(document.querySelector('#mapSvg .star-code')).display,
+        hint: document.querySelector('#mapHint') ? document.querySelector('#mapHint').innerText : '',
+      };
+      s.data = window.__savedE2EData;
+      window.__savedE2EData = null;
+      window.__starMap.renderAll({ animate: false });
+      out.restoredPeople = s.data.people.length;
+      return out;
+    })()`);
+    assert(dense.dense, '125 人数据应自动切换精简星图模式');
+    assert(dense.nodes === 125, '精简星图仍应渲染全部人物');
+    assert(dense.codeDisplay === 'none', '精简星图应隐藏编号小字减少拥挤');
+    assert(dense.hint.includes('精简'), '精简星图应显示提示');
+    assert(dense.restoredPeople === recovered.people, '精简模式测试后应恢复原数据');
+    results.artifacts.dense = dense;
+    log(`规模模式：125 人精简星图通过（编号隐藏，节点 ${dense.nodes}）`);
   });
 
   const finalErrors = await evaluate(`window.__pageErrors.slice()`);
