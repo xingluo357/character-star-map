@@ -1,8 +1,8 @@
 {
   "name": "star-map",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
-  "description": "离线单文件人物星图：多星座、关系、PDF 与本地自动备份（local-first）",
+  "description": "离线单文件人物星图：多星座、关系强度与时间轴、PDF/SVG/PNG 导出、本地自动备份（local-first）",
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -148,6 +148,28 @@
   function todayText(now = new Date()) {
     return `${now.getFullYear()} 年 ${now.getMonth() + 1} 月 ${now.getDate()} 日`;
   }
+  function relationStrengthValue(value) {
+    if (value === null || value === undefined || value === '') return 3;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return 3;
+    return clamp(Math.round(n), 1, 5);
+  }
+  function relationDateValue(value) {
+    const text = String(value ?? '').trim();
+    return parseYMD(text) ? text : '';
+  }
+  function relationIsActive(rel, date = dateStamp()) {
+    if (!rel) return false;
+    if (rel.startDate && date < rel.startDate) return false;
+    if (rel.endDate && date > rel.endDate) return false;
+    return true;
+  }
+  function relationPeriodText(rel) {
+    if (!rel || (!rel.startDate && !rel.endDate)) return '长期有效';
+    if (rel.startDate && rel.endDate) return `${rel.startDate} 至 ${rel.endDate}`;
+    if (rel.startDate) return `${rel.startDate} 起`;
+    return `截至 ${rel.endDate}`;
+  }
 
   /* =========================================================
      数据模型
@@ -284,12 +306,18 @@
       if (seenPairs.has(pairKey)) continue;
       seenPairs.add(pairKey);
       const label = String(rr.label ?? rr['关系'] ?? rr['关系名称'] ?? '').trim() || constellation.defaultRelation;
+      const startDate = relationDateValue(rr.startDate ?? rr.start ?? rr['生效日期'] ?? rr['生效时间'] ?? rr.effectiveFrom);
+      let endDate = relationDateValue(rr.endDate ?? rr.end ?? rr['失效日期'] ?? rr['失效时间'] ?? rr.effectiveTo);
+      if (startDate && endDate && endDate < startDate) endDate = '';
       data.relations.push({
         id: typeof rr.id === 'string' && rr.id.trim() ? rr.id.trim() : uid('r'),
         constellationId: cid,
         fromId,
         toId,
         label,
+        strength: relationStrengthValue(rr.strength ?? rr.weight ?? rr['强度'] ?? rr['权重']),
+        startDate,
+        endDate,
       });
     }
     return data;
@@ -462,6 +490,9 @@
     drag: null,
     suppressClick: false,
     modal: null,
+    timelineDate: '',
+    timelineAll: true,
+    timelinePlaying: false,
     hasUnsavedStorageWarning: false,
     demoBannerVisible: false,
     dataFile: {
@@ -1300,11 +1331,14 @@
     return positions;
   }
 
-  function groupPairsForView(group, sparse = false) {
+  function groupPairsForView(group, sparse = false, options = {}) {
     const members = group.members;
     const n = members.length;
     if (group.virtual || n < 2) return [];
-    const explicit = explicitRelationsForGroup(group.id);
+    let explicit = explicitRelationsForGroup(group.id);
+    if (!options.ignoreTimeline && !state.timelineAll && state.timelineDate) {
+      explicit = explicit.filter((r) => relationIsActive(r, state.timelineDate));
+    }
     const byKey = new Map(explicit.map((r) => [relationPairKey(group.id, r.fromId, r.toId), r]));
     const out = [];
     const seen = new Set();
@@ -1319,6 +1353,9 @@
         label: rel ? rel.label : group.defaultRelation,
         explicit: !!rel,
         relationId: rel ? rel.id : null,
+        strength: rel ? relationStrengthValue(rel.strength) : null,
+        startDate: rel ? rel.startDate : '',
+        endDate: rel ? rel.endDate : '',
       });
     }
     if (!sparse && n <= 14) {
@@ -1351,7 +1388,10 @@
 
   function buildEdge(pair, geo, color, hot) {
     const cls = `rel-edge${pair.explicit ? '' : ' context-edge'}${hot ? ' is-hot' : ''}`;
-    return `<path class="${cls}" d="${geo.d}" stroke="${color}" stroke-width="${pair.explicit ? 1.35 : 1.15}" stroke-opacity="${pair.explicit ? 0.64 : 0.4}" style="--c:${color}"/>`;
+    const strength = relationStrengthValue(pair.strength);
+    const width = pair.explicit ? (0.95 + (strength - 1) * 0.45).toFixed(2) : '1.15';
+    const opacity = pair.explicit ? (0.42 + (strength - 1) * 0.12).toFixed(2) : '0.4';
+    return `<path class="${cls}" data-strength="${pair.explicit ? strength : ''}" d="${geo.d}" stroke="${color}" stroke-width="${width}" stroke-opacity="${opacity}" style="--c:${color}"/>`;
   }
 
   function buildRelationLabel(pair, geo, opts) {
@@ -1364,7 +1404,8 @@
     const x = geo.lx - width / 2;
     const y = geo.ly - height / 2;
     const cls = `rel-label${opts.hot ? ' is-hot' : ''}`;
-    return `<g class="${cls}" data-action="edit-pair" data-cid="${esc(opts.groupId)}" data-from="${esc(pair.fromId)}" data-to="${esc(pair.toId)}" data-explicit="${pair.explicit ? '1' : '0'}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})" tabindex="${opts.isPrint ? '-1' : '0'}" role="button" aria-label="${esc(pair.label)}" style="--c:${opts.color}">` +
+    const strength = pair.explicit ? relationStrengthValue(pair.strength) : null;
+    return `<g class="${cls}" data-action="edit-pair" data-cid="${esc(opts.groupId)}" data-from="${esc(pair.fromId)}" data-to="${esc(pair.toId)}" data-explicit="${pair.explicit ? '1' : '0'}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})" tabindex="${opts.isPrint ? '-1' : '0'}" role="button" aria-label="${esc(pair.label + (strength ? `，强度 ${strength}` : ''))}" style="--c:${opts.color}">` +
       `<rect class="rel-pill" width="${width.toFixed(1)}" height="${height}" rx="9"/>` +
       `<text class="rel-text" x="${(width / 2).toFixed(1)}" y="12.5" text-anchor="middle" font-size="${fs}">${esc(label)}</text>` +
       `</g>`;
@@ -1408,7 +1449,7 @@
     const stars = layoutStars(group.members, inner, group.id);
     const starById = new Map(stars.map((s) => [s.personId, s]));
     const sparse = !!opts.dense;
-    const pairs = groupPairsForView(group, sparse);
+    const pairs = groupPairsForView(group, sparse, { ignoreTimeline: !!opts.ignoreTimeline });
     const focusId = opts.focusId || null;
     const showContextLabels = !sparse && !group.virtual && group.members.length <= 3 && !!group.defaultRelation;
     let edges = '';
@@ -1645,6 +1686,7 @@
     if (changed) {
       state.activeId = target;
       state.zoom = { scale: 1, tx: 0, ty: 0 };
+      resetTimeline();
       if (state.linking && (target === 'all' || state.linking.constellationId !== target)) state.linking = null;
     }
     renderAll({ animate: changed ? false : !!options.animate });
@@ -1703,6 +1745,137 @@
     nav.innerHTML = html;
   }
 
+  let timelineTimer = null;
+
+  function stopTimelinePlayback() {
+    if (timelineTimer) clearInterval(timelineTimer);
+    timelineTimer = null;
+    state.timelinePlaying = false;
+  }
+
+  function resetTimeline() {
+    stopTimelinePlayback();
+    state.timelineDate = '';
+    state.timelineAll = true;
+  }
+
+  function timelineBoundaries(groupId) {
+    const dates = new Set();
+    for (const r of explicitRelationsForGroup(groupId)) {
+      if (r.startDate) dates.add(r.startDate);
+      if (r.endDate) dates.add(r.endDate);
+    }
+    if (!dates.size) return [];
+    dates.add(dateStamp());
+    return [...dates].sort();
+  }
+
+  function timelineCurrentDate() {
+    return state.timelineDate || dateStamp();
+  }
+
+  function renderTimelineBar() {
+    const host = $('#timelineBar');
+    if (!host) return;
+    const group = state.activeId !== 'all' && state.activeId !== UNGROUPED_ID ? getGroupView(state.activeId) : null;
+    const dated = group && !group.virtual ? explicitRelationsForGroup(group.id).filter((r) => r.startDate || r.endDate) : [];
+    if (!group || !dated.length) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    const allRels = explicitRelationsForGroup(group.id);
+    const bounds = timelineBoundaries(group.id);
+    const effective = state.timelineAll ? '' : timelineCurrentDate();
+    const active = effective ? allRels.filter((r) => relationIsActive(r, effective)) : allRels;
+    let idx = 0;
+    if (!state.timelineAll) {
+      idx = bounds.indexOf(effective);
+      if (idx < 0) {
+        idx = bounds.findIndex((d) => d > effective);
+        if (idx < 0) idx = bounds.length - 1;
+      }
+    } else {
+      idx = bounds.length - 1;
+    }
+    const countText = state.timelineAll
+      ? `全部时间 · ${allRels.length} 条显式关系`
+      : `${effective} · 此时生效 ${active.length} / ${allRels.length} 条显式关系`;
+    host.hidden = false;
+    host.innerHTML = `<div class="timeline-head"><div class="timeline-title"><span class="eyebrow">STAR TIMELINE</span><b>星座时间轴</b></div><span class="timeline-count">${esc(countText)}</span></div>` +
+      `<div class="timeline-controls">` +
+      `<button class="tiny-btn" type="button" data-action="timeline-step" data-dir="-1" aria-label="上一个时间点">‹</button>` +
+      `<input class="timeline-range" id="timelineRange" type="range" min="0" max="${Math.max(0, bounds.length - 1)}" step="1" value="${idx}" aria-label="时间轴节点">` +
+      `<button class="tiny-btn" type="button" data-action="timeline-step" data-dir="1" aria-label="下一个时间点">›</button>` +
+      `<input class="timeline-date" id="timelineDate" type="date" value="${esc(effective)}" aria-label="时间轴日期">` +
+      `<button class="btn btn-soft btn-sm" type="button" data-action="timeline-today">今天</button>` +
+      `<button class="btn btn-soft btn-sm" type="button" data-action="timeline-toggle">${state.timelinePlaying ? '❚❚ 暂停' : '▶ 播放'}</button>` +
+      `<button class="btn btn-soft btn-sm${state.timelineAll ? ' is-active' : ''}" type="button" data-action="timeline-all">全部时间</button>` +
+      `</div>`;
+  }
+
+  function setTimelineDate(date) {
+    state.timelineAll = false;
+    state.timelineDate = relationDateValue(date) || dateStamp();
+    stopTimelinePlayback();
+    renderAll({ animate: false });
+  }
+
+  function stepTimeline(direction) {
+    const group = getGroupView(state.activeId);
+    const bounds = group ? timelineBoundaries(group.id) : [];
+    if (!bounds.length) return;
+    stopTimelinePlayback();
+    if (state.timelineAll) {
+      state.timelineAll = false;
+      state.timelineDate = direction > 0 ? bounds[0] : bounds[bounds.length - 1];
+    } else {
+      const current = timelineCurrentDate();
+      let i = bounds.findIndex((d) => d > current);
+      if (direction < 0) {
+        let prev = -1;
+        for (let j = 0; j < bounds.length; j += 1) if (bounds[j] < current) prev = j;
+        i = prev;
+      } else if (i < 0) {
+        i = bounds.length - 1;
+      }
+      if (i < 0) i = 0;
+      state.timelineDate = bounds[Math.min(bounds.length - 1, i)];
+    }
+    renderAll({ animate: false });
+  }
+
+  function toggleTimelinePlayback() {
+    if (state.timelinePlaying) {
+      stopTimelinePlayback();
+      renderAll({ animate: false });
+      return;
+    }
+    const group = state.activeId !== 'all' && state.activeId !== UNGROUPED_ID ? getGroupView(state.activeId) : null;
+    const bounds = group ? timelineBoundaries(group.id) : [];
+    if (bounds.length < 2) {
+      toast('至少需要在关系中填写一个生效或失效日期，时间轴才有可回放的节点。', 'info', 3600);
+      return;
+    }
+    state.timelineAll = false;
+    let idx = bounds.findIndex((d) => d >= timelineCurrentDate());
+    if (idx < 0 || idx >= bounds.length - 1) idx = 0;
+    state.timelineDate = bounds[idx];
+    state.timelinePlaying = true;
+    renderAll({ animate: false });
+    timelineTimer = setInterval(() => {
+      const bs = timelineBoundaries(state.activeId);
+      const i = bs.indexOf(state.timelineDate);
+      if (i < 0 || i >= bs.length - 1) {
+        stopTimelinePlayback();
+        renderAll({ animate: false });
+        return;
+      }
+      state.timelineDate = bs[i + 1];
+      renderAll({ animate: false });
+    }, 900);
+  }
+
   function renderStageHead() {
     const head = $('#stageHead');
     if (!head) return;
@@ -1730,14 +1903,19 @@
         sub = `<b>${group.members.length}</b> 位成员<span class="sub-dot">·</span><b>${groupPairCount(group.members.length)}</b> 条关系<span class="sub-dot">·</span>默认关系「${esc(group.defaultRelation || '成员')}」`;
       }
     }
+    const exportButtons = group && !group.virtual
+      ? `<button class="btn btn-soft" type="button" data-action="export-svg" title="导出当前星座为 SVG 星图">${icon('i-download')}SVG</button>` +
+        `<button class="btn btn-soft" type="button" data-action="export-png" title="导出当前星座为 PNG 星图">${icon('i-download')}PNG</button>`
+      : '';
     if (state.mode === 'view') {
-      actions = `<span class="view-badge">${icon('i-eye')}查看模式 · 只读</span>`;
+      actions = exportButtons + `<span class="view-badge">${icon('i-eye')}查看模式 · 只读</span>`;
     } else if (isAll) {
       actions = `<button class="btn btn-soft" type="button" data-action="new-constellation">${icon('i-plus')}新建星座</button>` +
         `<button class="btn btn-primary" type="button" data-action="add-person">${icon('i-plus')}添加人物</button>`;
     } else if (group) {
       actions = (group.virtual ? '' : `<button class="btn btn-soft" type="button" data-action="edit-constellation" data-cid="${esc(group.id)}">${icon('i-sliders')}编辑星座</button>`) +
-        `<button class="btn btn-primary" type="button" data-action="add-person">${icon('i-plus')}添加人物</button>`;
+        `<button class="btn btn-primary" type="button" data-action="add-person">${icon('i-plus')}添加人物</button>` +
+        exportButtons;
     }
     head.innerHTML = `<div class="stage-head-left">` +
       `<div class="stage-crumb">${crumb}</div>` +
@@ -1922,7 +2100,9 @@
         state.zoom = { scale: 1, tx: 0, ty: 0 };
       }
     }
+    const viewChanged = state.activeId !== target;
     state.activeId = target;
+    if (viewChanged) resetTimeline();
     state.selectedPersonId = personId;
     if (target === 'all') state.selectedContextId = memberships.length ? memberships[0].constellation.id : UNGROUPED_ID;
     else state.selectedContextId = target;
@@ -2190,7 +2370,7 @@
             `<div class="relation-line"><span class="relation-label">${esc(rel.label)}</span><span class="relation-with">与</span>` +
             `<button class="relation-person" type="button" data-action="select-person" data-person-id="${esc(other.id)}" data-cid="${esc(c.id)}">${esc(other.name)}</button>` +
             `</div>` +
-            `<div class="relation-meta">${esc(c.name)} · 显式关系</div>` +
+            `<div class="relation-meta">${esc(c.name)} · 显式关系 · 强度 ${relationStrengthValue(rel.strength)} · ${esc(relationPeriodText(rel))}${relationIsActive(rel, timelineCurrentDate()) ? '' : ' · 当前未生效'}</div>` +
             `</div>` +
             (edit
               ? `<div class="relation-actions">` +
@@ -2390,6 +2570,7 @@
     renderDemoBanner();
     renderSidebar();
     renderStageHead();
+    renderTimelineBar();
     renderMap({ animate: !!options.animate });
     renderEmptyState();
     renderLinkBanner();
@@ -2659,6 +2840,9 @@
       fromId: rel ? rel.fromId : fromId,
       toId: rel ? rel.toId : toId,
       label: rel ? rel.label : label,
+      strength: rel ? relationStrengthValue(rel.strength) : 3,
+      startDate: rel ? rel.startDate : '',
+      endDate: rel ? rel.endDate : '',
       error: '',
     });
   }
@@ -2701,9 +2885,16 @@
       `<select id="relation-to" class="select-input" name="toId">${personOptions(m.toId)}</select></div>` +
       `<div class="form-field span-2"><label for="relation-label">关系名称 <em>*</em></label>` +
       `<input id="relation-label" class="field-input" name="label" type="text" value="${esc(m.label || '')}" maxlength="60" placeholder="比如：一起吃饭、项目搭档、互相借笔记" autocomplete="off"></div>` +
+      `<div class="form-field span-2"><label for="relation-strength">关系强度 <span class="strength-value" id="relation-strength-out">${relationStrengthValue(m.strength)} / 5</span></label>` +
+      `<input id="relation-strength" class="strength-range" name="strength" type="range" min="1" max="5" step="1" value="${relationStrengthValue(m.strength)}" aria-describedby="relation-strength-hint">` +
+      `<p class="field-hint" id="relation-strength-hint">强度会体现在星图连线的粗细与透明度上，1 最轻、5 最重。</p></div>` +
+      `<div class="form-field"><label for="relation-start">生效日期</label>` +
+      `<input id="relation-start" class="field-input" name="startDate" type="date" value="${esc(m.startDate || '')}"></div>` +
+      `<div class="form-field"><label for="relation-end">失效日期</label>` +
+      `<input id="relation-end" class="field-input" name="endDate" type="date" value="${esc(m.endDate || '')}"></div>` +
       `</div>` +
       `<div class="quick-labels">${QUICK_LABELS.map((value) => `<button class="quick-label" type="button" data-action="quick-label" data-label="${esc(value)}">${esc(value)}</button>`).join('')}</div>` +
-      `<p class="field-hint">关系只在这个星座里生效；同一对人物可以在不同星座里拥有不同关系。</p>` +
+      `<p class="field-hint">日期留空表示不限；在单星座星图里可以用时间轴回放某个日期生效的显式关系。关系只在这个星座里生效；同一对人物可以在不同星座里拥有不同关系。</p>` +
       `</form>`;
     const left = m.relationId ? `<button class="btn btn-danger foot-left" type="button" data-action="delete-relation" data-relation-id="${esc(m.relationId)}">${icon('i-trash')}删除关系</button>` : '';
     return modalChrome({
@@ -2725,8 +2916,7 @@
   function safeFilePart(value) {
     return String(value ?? '').replace(/[\\/:*?"<>|\r\n]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 42) || '未命名';
   }
-  function downloadText(filename, text, mime = 'application/json;charset=utf-8') {
-    const blob = new Blob([text], { type: mime });
+  function downloadBlob(filename, blob) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -2736,6 +2926,9 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 3000);
+  }
+  function downloadText(filename, text, mime = 'application/json;charset=utf-8') {
+    downloadBlob(filename, new Blob([text], { type: mime }));
   }
   function csvCell(value) {
     const s = String(value ?? '');
@@ -2756,7 +2949,11 @@
           const otherId = r.fromId === p.id ? r.toId : r.fromId;
           const other = personById(otherId);
           const c = constellationById(r.constellationId);
-          return c && other ? `${c.name}:${other.code}:${r.label}` : '';
+          if (!c || !other) return '';
+          return `${c.name}:${other.code}:${r.label}` +
+            (relationStrengthValue(r.strength) !== 3 ? `|强度=${relationStrengthValue(r.strength)}` : '') +
+            (r.startDate ? `|生效=${r.startDate}` : '') +
+            (r.endDate ? `|失效=${r.endDate}` : '');
         })
         .filter(Boolean)
         .join(';');
@@ -2813,6 +3010,9 @@
           withCode: other.code,
           withName: other.name,
           label: r.label,
+          strength: relationStrengthValue(r.strength),
+          startDate: r.startDate || '',
+          endDate: r.endDate || '',
         };
       })
       .filter(Boolean);
@@ -2833,6 +3033,144 @@
     };
     downloadText(`人物星图-${safeFilePart(p.name)}-${safeFilePart(p.code)}.json`, JSON.stringify(payload, null, 2));
     toast(`已导出 ${p.name} 的人物 JSON。`, 'success', 2600);
+  }
+
+  function standaloneSvgCss() {
+    return `
+      .scene text { font-family: "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .ambient-star { fill: #dbe8ff; }
+      .orbit-ring { fill: none; stroke: var(--c, #f4d58d); stroke-opacity: 0.16; stroke-width: 1; stroke-dasharray: 1 11; }
+      .nebula-soft { fill: var(--c, #f4d58d); fill-opacity: 0.05; filter: blur(18px); }
+      .rel-edge { fill: none; stroke-linecap: round; }
+      .rel-edge.is-hot { filter: drop-shadow(0 0 4px var(--c, #f4d58d)); }
+      .context-edge { fill: none; stroke-linecap: round; stroke-dasharray: 1.5 7; }
+      .rel-pill { fill: rgba(8, 13, 27, 0.93); stroke: var(--c, #f4d58d); stroke-opacity: 0.45; stroke-width: 0.9; }
+      .rel-text { fill: #e8edff; }
+      .star-node { color: var(--c, #f4d58d); }
+      .star-halo { fill: var(--c, #f4d58d); fill-opacity: 0.13; }
+      .star-art { filter: drop-shadow(0 0 5px var(--c, #f4d58d)); }
+      .star-name { fill: #f2f6ff; font-weight: 600; letter-spacing: 0.015em; paint-order: stroke; stroke: rgba(5, 9, 20, 0.93); stroke-width: 4px; stroke-linejoin: round; }
+      .star-code { fill: #93a1c5; letter-spacing: 0.07em; paint-order: stroke; stroke: rgba(5, 9, 20, 0.92); stroke-width: 3px; stroke-linejoin: round; }
+      .export-eyebrow { fill: #f4d58d; font-size: 11px; letter-spacing: 0.22em; }
+      .export-title { fill: #f5f8ff; font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif; font-size: 36px; font-weight: 700; letter-spacing: 0.05em; }
+      .export-sub { fill: #8f9cbd; font-size: 12px; letter-spacing: 0.03em; }
+      .export-date { fill: #65718f; font-size: 11px; letter-spacing: 0.04em; }
+      .export-foot { fill: #65718f; font-size: 10px; letter-spacing: 0.08em; }
+    `;
+  }
+
+  function buildStandaloneSvg(group) {
+    if (!group || group.virtual) return '';
+    const inner = { x: 110, y: 158, w: 1180, h: 640 };
+    const { cx, cy, rx, ry } = starEllipse(inner);
+    const count = group.members.length;
+    const nodeScale = count <= 4 ? 1.3 : count <= 10 ? 1.12 : 1;
+    const nameSize = count <= 4 ? 16 : 14;
+    const codeSize = count <= 4 ? 11 : 9.5;
+    const labelFontSize = count <= 4 ? 11.5 : 10.5;
+    const parts = buildGroupParts(group, inner, {
+      focusId: null,
+      coSet: new Set(),
+      linkSource: null,
+      pulseId: null,
+      isPrint: true,
+      nodeScale,
+      nameSize,
+      codeSize,
+      labelFontSize,
+      labelMaxWidth: count <= 4 ? 150 : 128,
+      dense: false,
+      ignoreTimeline: false,
+    });
+    const color = safeColor(group.color);
+    const dated = state.timelineAll ? '' : (state.timelineDate || dateStamp());
+    const scopeText = dated ? ` · 时间点 ${dated}` : ' · 全部时间';
+    const activeExplicit = groupPairsForView(group).filter((pair) => pair.explicit).length;
+    const totalExplicit = explicitRelationsForGroup(group.id).length;
+    const typeName = typeInfo(group.type).name;
+    const meta = `${typeName} · ${count} 位成员 · 显式关系 ${dated ? `${activeExplicit} / ${totalExplicit}` : totalExplicit} 条${scopeText}`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${MAP_W} ${MAP_H}" width="${MAP_W}" height="${MAP_H}" role="img" aria-label="${esc(group.name)} · 人物星图">` +
+      `<defs>` +
+      `<radialGradient id="exportBg" cx="50%" cy="44%" r="78%"><stop offset="0" stop-color="#0d1631"/><stop offset="0.55" stop-color="#080d1d"/><stop offset="1" stop-color="#040711"/></radialGradient>` +
+      `<radialGradient id="exportNebula" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="${color}" stop-opacity="0.2"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>` +
+      `</defs>` +
+      `<style>${standaloneSvgCss()}</style>` +
+      `<rect width="${MAP_W}" height="${MAP_H}" fill="url(#exportBg)"/>` +
+      `<g class="scene">` +
+      ambientStarsSvg() +
+      `<ellipse class="nebula-soft" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="${(rx * 1.18).toFixed(1)}" ry="${(ry * 1.18).toFixed(1)}" fill="url(#exportNebula)"/>` +
+      `<ellipse class="orbit-ring" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="${(rx * 0.98).toFixed(1)}" ry="${(ry * 0.98).toFixed(1)}" style="--c:${color}"/>` +
+      `<text class="export-eyebrow" x="96" y="72">STAR ATLAS · CONSTELLATION</text>` +
+      `<text class="export-title" x="96" y="118">${esc(group.name)}</text>` +
+      `<text class="export-sub" x="96" y="144">${esc(meta)}</text>` +
+      `<text class="export-date" x="1304" y="92" text-anchor="end">${esc(dateStamp())}</text>` +
+      `<text class="export-date" x="1304" y="112" text-anchor="end">${esc(group.description || '')}</text>` +
+      `<g class="edges">${parts.edges}</g>` +
+      `<g class="labels">${parts.labels}</g>` +
+      `<g class="nodes">${parts.nodes}</g>` +
+      `<text class="export-foot" x="96" y="862">人物星图 · ${esc(group.name)} · 导出于 ${esc(dateStamp())}</text>` +
+      `<text class="export-foot" x="1304" y="862" text-anchor="end">${esc(state.timelineAll ? '全部时间' : `时间轴 ${dated}`)}</text>` +
+      `</g></svg>`;
+  }
+
+  function svgToPngBlob(svgText, scale = 2) {
+    return new Promise((resolve, reject) => {
+      const svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(svgBlob);
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = MAP_W * scale;
+          canvas.height = MAP_H * scale;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Canvas 不可用');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          URL.revokeObjectURL(url);
+          canvas.toBlob((blob) => {
+            if (blob) resolve(blob);
+            else reject(new Error('PNG 导出失败'));
+          }, 'image/png');
+        } catch (err) {
+          URL.revokeObjectURL(url);
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('SVG 渲染失败，无法生成 PNG'));
+      };
+      img.src = url;
+    });
+  }
+
+  async function exportConstellationImage(format) {
+    const group = state.activeId !== 'all' && state.activeId !== UNGROUPED_ID ? getGroupView(state.activeId) : null;
+    if (!group || group.virtual) {
+      toast('请先进入一个星座，再导出星图。', 'warn', 3200);
+      return;
+    }
+    const svg = buildStandaloneSvg(group);
+    if (!svg) {
+      toast('这个星座暂时无法生成星图。', 'warn', 3000);
+      return;
+    }
+    const filename = `人物星图-${safeFilePart(group.name)}-${dateStamp()}.${format === 'svg' ? 'svg' : 'png'}`;
+    if (format === 'svg') {
+      downloadBlob(filename, new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+      toast('已导出当前星座的 SVG 星图。', 'success', 2800);
+      return;
+    }
+    try {
+      const blob = await svgToPngBlob(svg);
+      if (!blob) throw new Error('PNG 导出失败');
+      downloadBlob(filename, blob);
+      toast('已导出当前星座的 PNG 星图。', 'success', 2800);
+    } catch (err) {
+      console.error('PNG export failed', err);
+      toast('PNG 生成失败，请改用 SVG 导出。', 'warn', 3600);
+    }
   }
 
   /* CSV / TSV 解析 */
@@ -2922,7 +3260,8 @@
   function parseRelationCell(cell, warnings, lineNo) {
     const out = [];
     String(cell ?? '').split(/[;；]/).map((s) => s.trim()).filter(Boolean).forEach((raw) => {
-      const item = raw.replace(/：/g, ':');
+      const pieces = raw.replace(/：/g, ':').split(/[|｜]/);
+      const item = pieces.shift().trim();
       const first = item.indexOf(':');
       const second = first >= 0 ? item.indexOf(':', first + 1) : -1;
       if (first < 0 || second < 0) {
@@ -2936,7 +3275,32 @@
         warnings.push(`第 ${lineNo} 行：关系「${raw}」缺少星座或对方编号，已忽略。`);
         return;
       }
-      out.push({ group, other, label });
+      let strength = null;
+      let startDate = '';
+      let endDate = '';
+      for (const piece of pieces) {
+        const eq = piece.search(/[=:]/);
+        if (eq < 0) continue;
+        const key = piece.slice(0, eq).trim().toLowerCase();
+        const value = piece.slice(eq + 1).trim();
+        if (!value) continue;
+        if (['强度', '权重', 'strength', 'weight'].includes(key)) {
+          const n = Number(value);
+          if (Number.isFinite(n)) strength = relationStrengthValue(n);
+          else warnings.push(`第 ${lineNo} 行：关系「${group}:${other}」的强度「${value}」无法识别，已按默认值处理。`);
+        } else if (['生效', '生效日期', 'start', 'startdate'].includes(key)) {
+          startDate = relationDateValue(value);
+          if (!startDate) warnings.push(`第 ${lineNo} 行：关系「${group}:${other}」的生效日期「${value}」格式应为 YYYY-MM-DD，已忽略。`);
+        } else if (['失效', '失效日期', 'end', 'enddate'].includes(key)) {
+          endDate = relationDateValue(value);
+          if (!endDate) warnings.push(`第 ${lineNo} 行：关系「${group}:${other}」的失效日期「${value}」格式应为 YYYY-MM-DD，已忽略。`);
+        }
+      }
+      if (startDate && endDate && endDate < startDate) {
+        warnings.push(`第 ${lineNo} 行：关系「${group}:${other}」的失效日期早于生效日期，已忽略失效日期。`);
+        endDate = '';
+      }
+      out.push({ group, other, label, strength, startDate, endDate });
     });
     return out;
   }
@@ -3035,10 +3399,14 @@
     if (Array.isArray(obj.relations)) {
       relations = obj.relations.map((r) => {
         if (typeof r === 'string') return parseRelationCell(r, warnings, index)[0] || null;
+        const rawStrength = r?.strength ?? r?.weight ?? r?.['强度'] ?? r?.['权重'];
         return {
           group: String(r?.group ?? r?.constellationName ?? r?.constellation ?? '').trim(),
           other: String(r?.other ?? r?.withCode ?? r?.withName ?? r?.otherCode ?? '').trim(),
           label: String(r?.label ?? r?.relation ?? '').trim(),
+          strength: rawStrength === undefined || rawStrength === null || rawStrength === '' ? null : relationStrengthValue(rawStrength),
+          startDate: relationDateValue(r?.startDate ?? r?.start ?? r?.['生效日期']),
+          endDate: relationDateValue(r?.endDate ?? r?.end ?? r?.['失效日期']),
         };
       }).filter((r) => r && r.group && r.other);
     } else if (typeof obj.relations === 'string') {
@@ -3076,11 +3444,17 @@
         role: String(c?.role ?? c?.memberRole ?? c?.['角色'] ?? '').trim(),
       };
     }).filter((c) => c.name) : [];
-    const relations = Array.isArray(payload.relations) ? payload.relations.map((r) => ({
-      group: String(r?.constellationName ?? r?.constellation ?? r?.group ?? '').trim(),
-      other: String(r?.withCode ?? r?.otherCode ?? r?.withName ?? r?.other ?? '').trim(),
-      label: String(r?.label ?? r?.relation ?? '').trim(),
-    })).filter((r) => r.group && r.other) : [];
+    const relations = Array.isArray(payload.relations) ? payload.relations.map((r) => {
+      const rawStrength = r?.strength ?? r?.weight ?? r?.['强度'] ?? r?.['权重'];
+      return {
+        group: String(r?.constellationName ?? r?.constellation ?? r?.group ?? '').trim(),
+        other: String(r?.withCode ?? r?.otherCode ?? r?.withName ?? r?.other ?? '').trim(),
+        label: String(r?.label ?? r?.relation ?? '').trim(),
+        strength: rawStrength === undefined || rawStrength === null || rawStrength === '' ? null : relationStrengthValue(rawStrength),
+        startDate: relationDateValue(r?.startDate ?? r?.start ?? r?.['生效日期']),
+        endDate: relationDateValue(r?.endDate ?? r?.end ?? r?.['失效日期']),
+      };
+    }).filter((r) => r.group && r.other) : [];
     return {
       code: String(p.code ?? p['编号'] ?? '').trim(),
       name,
@@ -3228,9 +3602,18 @@
       const key = relationPairKey(cid, fromId, toId);
       const existing = target.relations.find((r) => relationPairKey(r.constellationId, r.fromId, r.toId) === key);
       if (existing) {
-        if (sr.label && existing.label !== sr.label) { existing.label = sr.label; summary.relationsUpdated += 1; }
+        let changed = false;
+        if (sr.label && existing.label !== sr.label) { existing.label = sr.label; changed = true; }
+        const sStrength = relationStrengthValue(sr.strength);
+        if (relationStrengthValue(existing.strength) !== sStrength) { existing.strength = sStrength; changed = true; }
+        if ((existing.startDate || '') !== (sr.startDate || '')) { existing.startDate = sr.startDate || ''; changed = true; }
+        if ((existing.endDate || '') !== (sr.endDate || '')) { existing.endDate = sr.endDate || ''; changed = true; }
+        if (changed) summary.relationsUpdated += 1;
       } else {
-        target.relations.push({ id: uid('r'), constellationId: cid, fromId, toId, label: sr.label });
+        target.relations.push({
+          id: uid('r'), constellationId: cid, fromId, toId, label: sr.label,
+          strength: relationStrengthValue(sr.strength), startDate: sr.startDate || '', endDate: sr.endDate || '',
+        });
         summary.relationsAdded += 1;
       }
     }
@@ -3340,9 +3723,20 @@
         const existing = target.relations.find((r) => relationPairKey(r.constellationId, r.fromId, r.toId) === key);
         const label = String(rel.label || '').trim() || group.defaultRelation;
         if (existing) {
-          if (label && existing.label !== label) { existing.label = label; summary.relationsUpdated += 1; }
+          let changed = false;
+          if (label && existing.label !== label) { existing.label = label; changed = true; }
+          if (rel.strength !== null && rel.strength !== undefined && relationStrengthValue(existing.strength) !== relationStrengthValue(rel.strength)) {
+            existing.strength = relationStrengthValue(rel.strength); changed = true;
+          }
+          if (rel.startDate && (existing.startDate || '') !== rel.startDate) { existing.startDate = rel.startDate; changed = true; }
+          if (rel.endDate && (existing.endDate || '') !== rel.endDate) { existing.endDate = rel.endDate; changed = true; }
+          if (changed) summary.relationsUpdated += 1;
         } else {
-          target.relations.push({ id: uid('r'), constellationId: group.id, fromId: personId, toId: other.id, label });
+          target.relations.push({
+            id: uid('r'), constellationId: group.id, fromId: personId, toId: other.id, label,
+            strength: rel.strength === null || rel.strength === undefined ? 3 : relationStrengthValue(rel.strength),
+            startDate: rel.startDate || '', endDate: rel.endDate || '',
+          });
           summary.relationsAdded += 1;
         }
       }
@@ -3997,6 +4391,7 @@
         codeSize,
         labelMaxWidth,
         labelFontSize,
+        ignoreTimeline: true,
       });
       edges += parts.edges;
       labels += parts.labels;
@@ -4069,7 +4464,7 @@
         const a = personById(rel.fromId);
         const b = personById(rel.toId);
         if (!a || !b) return '';
-        return `<div class="pdf-rel-row"><b>${esc(a.name)}</b><span>↔</span><b>${esc(b.name)}</b><span class="rel-tagline">${esc(rel.label)}</span></div>`;
+        return `<div class="pdf-rel-row"><b>${esc(a.name)}</b><span>↔</span><b>${esc(b.name)}</b><span class="rel-tagline">${esc(rel.label)} · 强度 ${relationStrengthValue(rel.strength)} · ${esc(relationPeriodText(rel))}</span></div>`;
       }).filter(Boolean).join('');
       const memberPanel = rows
         ? `<div class="pdf-panel"><h3>成员名册${infoCount > 1 ? ` · ${pageIndex + 1} / ${infoCount}` : ''}</h3>${table}</div>`
@@ -4116,7 +4511,7 @@
       const rows = explicit.map((rel) => {
         const otherId = rel.fromId === person.id ? rel.toId : rel.fromId;
         const other = personById(otherId);
-        return `<div class="pdf-rel-row"><b>与 ${esc(pdfSafeName(other))}</b><span class="rel-tagline">${esc(rel.label)} · ${esc(constellation.name)}</span></div>`;
+        return `<div class="pdf-rel-row"><b>与 ${esc(pdfSafeName(other))}</b><span class="rel-tagline">${esc(rel.label)} · 强度 ${relationStrengthValue(rel.strength)} · ${esc(relationPeriodText(rel))} · ${esc(constellation.name)}</span></div>`;
       }).join('');
       const others = Math.max(0, constellation.members.length - 1);
       const defaultText = others
@@ -4615,6 +5010,7 @@
         state.selectedPersonId = null;
         state.selectedContextId = null;
         state.linking = null;
+        resetTimeline();
         state.zoom = { scale: 1, tx: 0, ty: 0 };
         state.demoBannerVisible = !getOnboarded();
         closeModal();
@@ -4776,6 +5172,11 @@
     const fromId = $('#relation-from')?.value || m.fromId;
     const toId = $('#relation-to')?.value || m.toId;
     const label = String($('#relation-label')?.value || '').trim();
+    const strength = relationStrengthValue($('#relation-strength')?.value);
+    const startRaw = String($('#relation-start')?.value || '').trim();
+    const endRaw = String($('#relation-end')?.value || '').trim();
+    const startDate = relationDateValue(startRaw);
+    const endDate = relationDateValue(endRaw);
     const c = constellationById(cid);
     if (!c) { modalError('请选择所属星座。'); return; }
     if (!fromId || !toId) { modalError('请选择两位人物。'); return; }
@@ -4783,6 +5184,9 @@
     const memberIds = new Set(c.members.map((mem) => mem.personId));
     if (!memberIds.has(fromId) || !memberIds.has(toId)) { modalError('两位人物必须都属于这个星座。'); return; }
     if (!label) { modalError('请填写关系名称。'); const el = $('#relation-label'); if (el) el.focus(); return; }
+    if (startRaw && !startDate) { modalError('生效日期格式不正确。'); return; }
+    if (endRaw && !endDate) { modalError('失效日期格式不正确。'); return; }
+    if (startDate && endDate && endDate < startDate) { modalError('失效日期不能早于生效日期。'); return; }
     const existing = findRelation(cid, fromId, toId);
     if (m.relationId) {
       const rel = state.data.relations.find((r) => r.id === m.relationId);
@@ -4792,9 +5196,12 @@
       rel.fromId = fromId;
       rel.toId = toId;
       rel.label = label;
+      rel.strength = strength;
+      rel.startDate = startDate;
+      rel.endDate = endDate;
     } else {
       if (existing) { modalError('这两颗星在这个星座里已经有一条关系了，可以直接编辑那条关系。'); return; }
-      state.data.relations.push({ id: uid('r'), constellationId: cid, fromId, toId, label });
+      state.data.relations.push({ id: uid('r'), constellationId: cid, fromId, toId, label, strength, startDate, endDate });
     }
     markStarted();
     persistData();
@@ -4878,6 +5285,27 @@
         break;
       case 'cancel-link':
         cancelLinking();
+        break;
+      case 'export-svg':
+        exportConstellationImage('svg');
+        break;
+      case 'export-png':
+        exportConstellationImage('png');
+        break;
+      case 'timeline-step':
+        stepTimeline(Number(target.getAttribute('data-dir')) || 1);
+        break;
+      case 'timeline-today':
+        setTimelineDate(dateStamp());
+        break;
+      case 'timeline-toggle':
+        toggleTimelinePlayback();
+        break;
+      case 'timeline-all':
+        stopTimelinePlayback();
+        state.timelineAll = true;
+        state.timelineDate = '';
+        renderAll({ animate: false });
         break;
       case 'new-constellation':
         if (ensureEdit()) openConstellationModal(null, target.getAttribute('data-person-id'));
@@ -5325,6 +5753,13 @@
         if (state.modal && state.modal.type === 'relation') state.modal.label = target.value;
         return;
       }
+      if (target.matches('#relation-strength')) {
+        const value = relationStrengthValue(target.value);
+        if (state.modal && state.modal.type === 'relation') state.modal.strength = value;
+        const out = $('#relation-strength-out');
+        if (out) out.textContent = `${value} / 5`;
+        return;
+      }
       if (target.matches('[data-member-filter]')) {
         const q = target.value.trim().toLowerCase();
         const modal = $('#modalRoot');
@@ -5368,9 +5803,23 @@
           state.modal.fromId = null;
           state.modal.toId = null;
           state.modal.label = String($('#relation-label')?.value || state.modal.label || '');
+          state.modal.strength = relationStrengthValue($('#relation-strength')?.value);
+          state.modal.startDate = String($('#relation-start')?.value || '');
+          state.modal.endDate = String($('#relation-end')?.value || '');
           renderModal();
           setTimeout(() => { const el = $('#relation-cid'); if (el) el.focus(); }, 0);
         }
+        return;
+      }
+      if (target.matches('#timelineDate')) {
+        setTimelineDate(relationDateValue(target.value) || dateStamp());
+        return;
+      }
+      if (target.matches('#timelineRange')) {
+        const group = state.activeId !== 'all' && state.activeId !== UNGROUPED_ID ? getGroupView(state.activeId) : null;
+        const bounds = group ? timelineBoundaries(group.id) : [];
+        const idx = Math.min(bounds.length - 1, Math.max(0, Number(target.value) || 0));
+        if (bounds[idx]) setTimelineDate(bounds[idx]);
         return;
       }
       if (target.matches('input[name="importMode"]')) {
@@ -5531,6 +5980,9 @@
     restoreSnapshot,
     snapshotsRead,
     dataMirrorRead,
+    buildStandaloneSvg,
+    exportConstellationImage,
+    svgToPngBlob,
   };
 
   init();

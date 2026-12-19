@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* 人物星图真实浏览器 E2E：Node 静态服务 + Chrome CDP（无第三方依赖）。
-   覆盖：加载、搜索、双模式、添加人物、实时字段校验、星座与关系 CRUD、
-   导出、粘贴/文件导入、JSON 合并、地图缩放拖拽、PDF、.env 数据文件、刷新持久化、file:// 打开、
+   覆盖：加载、搜索、双模式、添加人物、实时字段校验、星座与关系 CRUD、关系强度与星座时间轴、
+   单星座 SVG/PNG 导出、导出、粘贴/文件导入、JSON 合并、地图缩放拖拽、PDF、.env 数据文件、刷新持久化、file:// 打开、
    IndexedDB 自动备份/快照恢复、关系洞察与大数据量精简星图。 */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -567,6 +567,154 @@ async function run() {
     stateDump.constellationId = cid;
   });
 
+  /* ---------- 6.5. 关系强度与星座时间轴 ---------- */
+  await step('关系强度与星座时间轴', async () => {
+    const cid = stateDump.constellationId;
+    const initialBar = await evaluate(`(() => {
+      const bar = document.querySelector('#timelineBar');
+      return { hidden: !bar || bar.hidden };
+    })()`);
+    assert(initialBar.hidden, '没有带日期的关系时时间轴应隐藏');
+
+    const made = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const cid = ${JSON.stringify(cid)};
+      const pNew = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      const pRef = s.data.people.find(x => x.code === 'P001');
+      window.__starMap.selectPerson(pNew.id, cid);
+      const link = document.querySelector('#inspector [data-action="start-link"]');
+      if (!link) return { error: 'no start-link button' };
+      link.click();
+      const star = document.querySelector('#mapSvg .star-node[data-cid="' + cid + '"][data-person-id="' + pRef.id + '"]');
+      if (!star) return { error: 'target star missing' };
+      star.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      const form = document.querySelector('#relationForm');
+      if (!form) return { error: 'relation modal missing' };
+      document.querySelector('#relation-label').value = '项目搭档';
+      const strength = document.querySelector('#relation-strength');
+      strength.value = '1';
+      strength.dispatchEvent(new Event('input', { bubbles: true }));
+      const out = document.querySelector('#relation-strength-out')?.textContent || '';
+      document.querySelector('#relation-start').value = '2024-01-01';
+      document.querySelector('#relation-end').value = '2024-12-31';
+      form.requestSubmit();
+      const rel = s.data.relations.find(x => x.constellationId === cid && ((x.fromId === pNew.id && x.toId === pRef.id) || (x.fromId === pRef.id && x.toId === pNew.id)));
+      const edge = document.querySelector('#mapSvg .rel-edge[data-strength="1"]');
+      const bar = document.querySelector('#timelineBar');
+      return {
+        error: '', id: rel?.id, label: rel?.label, strength: rel?.strength,
+        startDate: rel?.startDate, endDate: rel?.endDate, out,
+        width: edge?.getAttribute('stroke-width'), opacity: edge?.getAttribute('stroke-opacity'),
+        barHidden: !bar || bar.hidden, barText: bar?.innerText || '',
+        modalClosed: !document.querySelector('#modalRoot .modal'),
+      };
+    })()`);
+    assert(!made.error, `关系强度/日期的创建入口应可用 ${made.error || ''}`);
+    assert(made.id && made.label === '项目搭档', '新关系应保存标签');
+    assert(made.strength === 1, '关系应保存强度 1');
+    assert(made.startDate === '2024-01-01' && made.endDate === '2024-12-31', '关系应保存生效/失效日期');
+    assert(made.out === '1 / 5', '强度滑条应实时显示 1 / 5');
+    assert(made.width === '0.95' && made.opacity === '0.42', '强度 1 的显式线应为最细最淡');
+    assert(!made.barHidden, '存在带日期的关系后应出现时间轴');
+    assert(made.modalClosed, '关系保存后弹窗应关闭');
+    stateDump.strengthRelationId = made.id;
+
+    const edited = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const pNew = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      window.__starMap.selectPerson(pNew.id, ${JSON.stringify(cid)});
+      const btn = document.querySelector('#inspector [data-action="edit-relation"][data-relation-id="${made.id}"]');
+      if (!btn) return { error: 'no edit-relation button' };
+      btn.click();
+      const range = document.querySelector('#relation-strength');
+      if (!range) return { error: 'no strength range' };
+      range.value = '5';
+      range.dispatchEvent(new Event('input', { bubbles: true }));
+      const out = document.querySelector('#relation-strength-out')?.textContent || '';
+      document.querySelector('#relationForm').requestSubmit();
+      const rel = s.data.relations.find(x => x.id === ${JSON.stringify(made.id)});
+      const edge = document.querySelector('#mapSvg .rel-edge[data-strength="5"]');
+      return {
+        error: '', strength: rel?.strength, startDate: rel?.startDate, endDate: rel?.endDate, out,
+        width: edge?.getAttribute('stroke-width'), opacity: edge?.getAttribute('stroke-opacity'),
+        inspector: document.querySelector('#inspector').innerText,
+        modalClosed: !document.querySelector('#modalRoot .modal'),
+      };
+    })()`);
+    assert(!edited.error, `关系强度应可编辑 ${edited.error || ''}`);
+    assert(edited.strength === 5 && edited.out === '5 / 5', '关系强度应更新为 5');
+    assert(edited.startDate === '2024-01-01' && edited.endDate === '2024-12-31', '编辑强度不应丢失日期');
+    assert(edited.width === '2.75' && edited.opacity === '0.90', '强度 5 的显式线应为最粗最实');
+    assert(edited.inspector.includes('强度 5') && edited.inspector.includes('2024-01-01') && edited.inspector.includes('2024-12-31'), '检查器应显示强度与生效/失效日期');
+    assert(edited.modalClosed, '关系编辑后弹窗应关闭');
+
+    const timeline = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const read = () => ({
+        date: s.timelineDate,
+        all: s.timelineAll,
+        red: document.querySelectorAll('#mapSvg .rel-edge:not(.context-edge)').length,
+        total: document.querySelectorAll('#mapSvg .rel-edge').length,
+      });
+      const set = (value) => {
+        const input = document.querySelector('#timelineDate');
+        if (!input) return { error: 'no timeline date input' };
+        input.value = value;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        return read();
+      };
+      return { before: set('2023-12-31'), atStart: set('2024-01-01'), during: set('2024-06-01'), atEnd: set('2024-12-31'), after: set('2025-01-01') };
+    })()`);
+    assert(!timeline.before.error, '时间轴日期输入应存在');
+    assert(timeline.before.red === 0 && timeline.before.total === 1, '生效日期之前显式关系应被过滤，仍保留情境关系');
+    assert(timeline.atStart.red === 1 && timeline.during.red === 1 && timeline.atEnd.red === 1, '生效/失效边界（含）之内显式关系应显示');
+    assert(timeline.after.red === 0, '失效日期之后显式关系应被过滤');
+
+    const stepped = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const input = document.querySelector('#timelineDate');
+      input.value = '2023-12-31';
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      const btn = document.querySelector('#timelineBar [data-action="timeline-step"][data-dir="1"]');
+      if (!btn) return { error: 'no timeline step button' };
+      btn.click();
+      return { date: s.timelineDate, red: document.querySelectorAll('#mapSvg .rel-edge[data-strength="5"]').length };
+    })()`);
+    assert(stepped.date === '2024-01-01' && stepped.red === 1, '时间轴前进按钮应跳到下一个时间点并恢复显示');
+
+    const pdf = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const input = document.querySelector('#timelineDate');
+      input.value = '2025-01-01';
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      const pNew = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      const pRef = s.data.people.find(x => x.code === 'P001');
+      const payload = window.__starMap.buildPdfHtml({ groups: [${JSON.stringify(cid)}], people: [pNew.id, pRef.id], graph: true });
+      return { html: payload.html, pageCount: payload.pageCount };
+    })()`);
+    assert(pdf.html.includes('项目搭档') && pdf.html.includes('强度 5'), 'PDF 应忽略时间轴并包含被过滤的显式关系');
+    assert(pdf.html.includes('data-strength="5"') && pdf.html.includes('stroke-width="2.75"'), 'PDF 星图应使用关系强度样式');
+
+    await evaluate(`(() => {
+      const input = document.querySelector('#timelineDate');
+      if (input) {
+        input.value = '2024-06-01';
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return true;
+    })()`);
+    await screenshot('13-timeline-strength.png');
+
+    const reset = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const btn = document.querySelector('#timelineBar [data-action="timeline-all"]');
+      if (!btn) return { error: 'no all-time button' };
+      btn.click();
+      return { all: s.timelineAll, date: s.timelineDate, red: document.querySelectorAll('#mapSvg .rel-edge[data-strength="5"]').length };
+    })()`);
+    assert(!reset.error && reset.all && reset.date === '' && reset.red === 1, '全部时间按钮应清除时间轴过滤');
+  });
+
   /* ---------- 7. 导出 ---------- */
   await step('全部/单人/模板导出', async () => {
     await evaluate(`(() => {
@@ -588,6 +736,8 @@ async function run() {
     assert(jsonDl.name.endsWith('.json'), '全部 JSON 文件名应以 .json 结尾');
     assert(allJson.format === 'character-star-map' && allJson.data && allJson.data.people.length >= 10, '全部 JSON 结构应正确');
     assert(allJson.data.people.some(p => p.code === T.personCode), '全部 JSON 应包含新增人物');
+    const savedStrength = allJson.data.relations.find(r => r.id === stateDump.strengthRelationId);
+    assert(savedStrength && savedStrength.strength === 5 && savedStrength.startDate === '2024-01-01' && savedStrength.endDate === '2024-12-31', '全部 JSON 应保留关系强度与生效/失效日期');
     results.artifacts.allJson = path.join(OUT, 'export-all.json');
     fs.writeFileSync(results.artifacts.allJson, jsonDl.text);
 
@@ -599,6 +749,7 @@ async function run() {
     assert(csvDl.name.endsWith('.csv'), '全部 CSV 文件名应以 .csv 结尾');
     assert(csvDl.text.replace(/^\uFEFF/, '').startsWith('编号,姓名,出生日期,职务,性格,备注,星座,关系'), 'CSV 表头应正确');
     assert(csvDl.text.includes(T.renamed), '全部 CSV 应包含新人物');
+    assert(csvDl.text.includes('|强度=5|生效=2024-01-01|失效=2024-12-31'), '全部 CSV 应保留关系强度与生效/失效日期');
     results.artifacts.allCsv = path.join(OUT, 'export-all.csv');
     fs.writeFileSync(results.artifacts.allCsv, csvDl.text);
 
@@ -623,9 +774,64 @@ async function run() {
     assert(personDl.name.endsWith('.json'), '单人 JSON 文件名应以 .json 结尾');
     assert(personJson.format === 'star-map-person' && personJson.person?.code === T.personCode, '单人 JSON 应包含人物');
     assert(Array.isArray(personJson.constellations), '单人 JSON 应包含星座归属');
+    const personStrength = personJson.relations.find(r => r.label === '项目搭档' && r.withCode === 'P001');
+    assert(personStrength && personStrength.strength === 5 && personStrength.startDate === '2024-01-01' && personStrength.endDate === '2024-12-31', '单人 JSON 应保留关系强度与日期');
     results.artifacts.personJson = path.join(OUT, 'export-person.json');
     fs.writeFileSync(results.artifacts.personJson, personDl.text);
-    results.artifacts.exports = { json: jsonDl.name, csv: csvDl.name, template: tplDl.name, person: personDl.name };
+
+    const svgDl = await evaluate(`(async () => {
+      const before = JSON.stringify(window.__starMap.state.data);
+      const storage = localStorage.getItem('character-star-map:v1');
+      const btn = document.querySelector('#stageHead [data-action="export-svg"]');
+      if (!btn) return { error: 'no svg export button' };
+      btn.click();
+      await new Promise(r => setTimeout(r, 50));
+      const d = window.__downloads.find(x => x.name.endsWith('.svg'));
+      if (!d) return { error: 'no svg download', names: window.__downloads.map(x => x.name) };
+      return {
+        error: '', name: d.name, text: await (await fetch(d.href)).text(),
+        dataSame: before === JSON.stringify(window.__starMap.state.data),
+        storageSame: storage === localStorage.getItem('character-star-map:v1'),
+      };
+    })()`);
+    assert(!svgDl.error, `应能导出单星座 SVG ${svgDl.error || ''}`);
+    assert(svgDl.name.endsWith('.svg') && svgDl.text.startsWith('<svg'), '应下载独立 SVG 文件');
+    assert(svgDl.text.includes('项目搭档') && svgDl.text.includes('data-strength="5"') && svgDl.text.includes('stroke-width="2.75"'), 'SVG 应保留关系强度样式与标签');
+    assert(svgDl.text.includes('.orbit-ring') && !svgDl.text.includes('</script>'), 'SVG 应内联独立样式且无脚本');
+    assert(svgDl.dataSame && svgDl.storageSame, '导出 SVG 不应修改用户数据');
+    fs.writeFileSync(path.join(OUT, 'constellation.svg'), svgDl.text);
+    results.artifacts.svg = path.join(OUT, 'constellation.svg');
+
+    const pngDl = await evaluate(`(async () => {
+      const before = JSON.stringify(window.__starMap.state.data);
+      const storage = localStorage.getItem('character-star-map:v1');
+      const btn = document.querySelector('#stageHead [data-action="export-png"]');
+      if (!btn) return { error: 'no png export button' };
+      btn.click();
+      const deadline = Date.now() + 20000;
+      let d = null;
+      while (Date.now() < deadline) {
+        d = window.__downloads.find(x => x.name.endsWith('.png'));
+        if (d) break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      if (!d) return { error: 'no png download', names: window.__downloads.map(x => x.name) };
+      const bytes = new Uint8Array(await (await fetch(d.href)).arrayBuffer());
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return {
+        error: '', name: d.name, size: bytes.length, base64: btoa(binary),
+        png: bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71,
+        dataSame: before === JSON.stringify(window.__starMap.state.data),
+        storageSame: storage === localStorage.getItem('character-star-map:v1'),
+      };
+    })()`);
+    assert(!pngDl.error, `应能导出单星座 PNG ${pngDl.error || ''}`);
+    assert(pngDl.name.endsWith('.png') && pngDl.size > 5000 && pngDl.png, 'PNG 应有效且非空');
+    assert(pngDl.dataSame && pngDl.storageSame, '导出 PNG 不应修改用户数据');
+    fs.writeFileSync(path.join(OUT, 'constellation.png'), Buffer.from(pngDl.base64, 'base64'));
+    results.artifacts.png = path.join(OUT, 'constellation.png');
+    results.artifacts.exports = { json: jsonDl.name, csv: csvDl.name, template: tplDl.name, person: personDl.name, svg: svgDl.name, png: pngDl.name };
     await evaluate(`window.__exportedAllJson = ${JSON.stringify(jsonDl.text)}`);
   });
 
@@ -633,7 +839,7 @@ async function run() {
   await step('批量粘贴导入与文件导入', async () => {
     const csv = [
       '编号,姓名,出生日期,职务,性格,备注,星座,关系',
-      'P777,导入甲,2002-02-02,组员,开朗,导入测试,301 宿舍:宿舍:成员|导入星座E2E:社团:成员,301 宿舍:P001:老乡',
+      'P777,导入甲,2002-02-02,组员,开朗,导入测试,301 宿舍:宿舍:成员|导入星座E2E:社团:成员,301 宿舍:P001:老乡|强度=4|生效=2023-09-01|失效=2026-07-01',
       'P778,导入乙,2001-01-01,组长,沉稳,,导入星座E2E:社团:组长,',
     ].join('\n');
     const before = await evaluate(`({ people: window.__starMap.state.data.people.length, constellations: window.__starMap.state.data.constellations.length, relations: window.__starMap.state.data.relations.length })`);
@@ -654,6 +860,7 @@ async function run() {
         p777: !!s.data.people.find(x => x.code === 'P777'), p778: !!s.data.people.find(x => x.code === 'P778'),
         group: !!s.data.constellations.find(x => x.name === ${JSON.stringify(T.importGroup)}),
         rel: !!s.data.relations.find(x => x.label === '老乡'),
+        relMeta: (() => { const r = s.data.relations.find(x => x.label === '老乡'); return r ? { strength: r.strength, startDate: r.startDate, endDate: r.endDate } : null; })(),
         p777In301: s.data.constellations.find(x => x.name === '301 宿舍')?.members.some(m => m.personId === s.data.people.find(p => p.code === 'P777')?.id),
         modalClosed: !document.querySelector('#modalRoot .modal'),
       };
@@ -661,6 +868,7 @@ async function run() {
     assert(afterPaste.p777 && afterPaste.p778, '粘贴导入应创建两位人物');
     assert(afterPaste.group, '粘贴导入应创建新星座');
     assert(afterPaste.rel, '粘贴导入应创建显式关系');
+    assert(afterPaste.relMeta && afterPaste.relMeta.strength === 4 && afterPaste.relMeta.startDate === '2023-09-01' && afterPaste.relMeta.endDate === '2026-07-01', 'CSV 导入应保留关系强度与生效/失效日期');
     assert(afterPaste.p777In301, '粘贴导入应保留多星座成员');
     assert(afterPaste.modalClosed, '导入确认后弹窗应关闭');
     assert(afterPaste.constellations === before.constellations + 1, '应只新增一个星座');
