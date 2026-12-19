@@ -1,0 +1,878 @@
+#!/usr/bin/env node
+/* 人物星图真实浏览器 E2E：Node 静态服务 + Chrome CDP（无第三方依赖）。
+   覆盖：加载、搜索、双模式、添加人物、实时字段校验、星座与关系 CRUD、
+   导出、粘贴/文件导入、JSON 合并、地图缩放拖拽、PDF、刷新持久化、file:// 打开。 */
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import net from 'node:net';
+import { spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+const OUT = path.join(__dirname, 'out');
+fs.mkdirSync(OUT, { recursive: true });
+
+const CHROME_CANDIDATES = [
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+];
+const CHROME = process.env.STAR_MAP_CHROME || CHROME_CANDIDATES.find((p) => fs.existsSync(p));
+const STORAGE_KEY = 'character-star-map:v1';
+const T = { personCode: 'T9001', personName: '测试成员E2E', renamed: '测试成员E2E改', constellation: '测试星座E2E', renamedConstellation: '测试星座E2E改', importGroup: '导入星座E2E' };
+const results = { steps: [], artifacts: {}, errors: {} };
+const stateDump = {};
+let logStart = Date.now();
+const log = (m) => console.log(`[${((Date.now() - logStart) / 1000).toFixed(1)}s] ${m}`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+if (!CHROME) throw new Error('未找到 Chrome/Edge，可用 STAR_MAP_CHROME 指定浏览器路径。');
+
+function assert(cond, message) {
+  if (!cond) throw new Error(`ASSERT: ${message}`);
+}
+function httpGet(url) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => (body += d));
+      res.on('end', () => resolve({ status: res.statusCode, body, headers: res.headers }));
+    });
+    req.on('error', reject);
+    req.setTimeout(15000, () => req.destroy(new Error('http timeout')));
+  });
+}
+async function waitFor(fn, label, timeout = 12000, interval = 100) {
+  const start = Date.now();
+  let lastErr;
+  while (Date.now() - start < timeout) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (err) {
+      lastErr = err;
+    }
+    await sleep(interval);
+  }
+  throw new Error(`等待超时：${label}${lastErr ? `（最后错误：${lastErr.message}）` : ''}`);
+}
+async function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+const PRELOAD = `
+window.__pageErrors = [];
+window.addEventListener('error', function (e) {
+  window.__pageErrors.push('error: ' + (e.message || (e.error && e.error.stack) || e.error));
+});
+window.addEventListener('unhandledrejection', function (e) {
+  window.__pageErrors.push('unhandledrejection: ' + ((e.reason && e.reason.stack) || e.reason));
+});
+window.__t = {
+  q: function (sel, root) { return (root || document).querySelector(sel); },
+  qa: function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); },
+  click: function (sel, root) {
+    var el = this.q(sel, root);
+    if (!el) return false;
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+    return true;
+  },
+  act: function (action, root) { return this.click('[data-action="' + action + '"]', root); },
+  set: function (sel, value) {
+    var el = this.q(sel);
+    if (!el) return false;
+    el.focus();
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+};
+`;
+
+const server = http.createServer((req, res) => {
+  try {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (u.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+    if (u.pathname === '/' || u.pathname === '/index.html') {
+      const body = fs.readFileSync(path.join(ROOT, 'index.html'));
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(body);
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('not found');
+  } catch (err) {
+    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(String(err && err.stack || err));
+  }
+});
+
+let chromeProc;
+let profileDir;
+let ws;
+let baseUrl;
+let debugPort;
+let seq = 0;
+const pending = new Map();
+const consoleErrors = [];
+const consoleWarnings = [];
+const cdpExceptions = [];
+
+function send(method, params = {}) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('CDP WebSocket 未连接'));
+  const id = ++seq;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject, method });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+}
+async function evaluate(expression) {
+  const res = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true });
+  if (res.exceptionDetails) {
+    const ex = res.exceptionDetails.exception;
+    throw new Error(`页面表达式异常：${ex && (ex.description || ex.value) || res.exceptionDetails.text}`);
+  }
+  return res.result ? res.result.value : undefined;
+}
+async function screenshot(name) {
+  const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  const file = path.join(OUT, name);
+  fs.writeFileSync(file, Buffer.from(shot.data, 'base64'));
+  results.artifacts[name] = file;
+}
+async function step(name, fn) {
+  log(`开始：${name}`);
+  await fn();
+  results.steps.push(name);
+  log(`通过：${name}`);
+}
+
+async function run() {
+  if (!fs.existsSync(path.join(ROOT, 'index.html'))) throw new Error('缺少 index.html，请先运行 node build.mjs');
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}/index.html`;
+  debugPort = await getFreePort();
+  profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'star-map-e2e-'));
+  log(`Chrome: ${CHROME}`);
+  log(`页面: ${baseUrl}`);
+  chromeProc = spawn(CHROME, [
+    '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
+    '--window-size=1500,1000', '--force-device-scale-factor=1',
+    `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profileDir}`,
+    '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--disable-component-update', '--disable-sync', '--metrics-recording-only',
+    '--allow-file-access-from-files', '--disable-features=Translate,MediaRouter',
+    'about:blank',
+  ], { stdio: 'ignore', windowsHide: true });
+
+  const target = await waitFor(async () => {
+    const r = await httpGet(`http://127.0.0.1:${debugPort}/json/list`);
+    if (r.status !== 200) return null;
+    const list = JSON.parse(r.body);
+    return list.find((t) => t.type === 'page');
+  }, 'Chrome DevTools 端口');
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', () => reject(new Error('WebSocket 连接失败')), { once: true });
+  });
+  ws.addEventListener('message', (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.id) {
+      const p = pending.get(msg.id);
+      if (!p) return;
+      pending.delete(msg.id);
+      if (msg.error) p.reject(new Error(`CDP ${p.method}: ${msg.error.message || JSON.stringify(msg.error)}`));
+      else p.resolve(msg.result);
+      return;
+    }
+    if (msg.method === 'Runtime.exceptionThrown') {
+      const d = msg.params.exceptionDetails;
+      cdpExceptions.push(d.exception && (d.exception.description || d.exception.value) || d.text || 'unknown exception');
+    } else if (msg.method === 'Runtime.consoleAPICalled') {
+      const text = (msg.params.args || []).map((a) => a.value !== undefined ? String(a.value) : (a.description || '')).join(' ');
+      if (msg.params.type === 'error') consoleErrors.push(text);
+      else if (msg.params.type === 'warning') consoleWarnings.push(text);
+    }
+  });
+  ws.addEventListener('close', () => {
+    for (const p of pending.values()) p.reject(new Error('CDP 连接已关闭'));
+    pending.clear();
+  });
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await send('Page.bringToFront');
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: PRELOAD });
+
+  const boot = async (url) => {
+    await send('Page.navigate', { url });
+    return waitFor(async () => {
+      const ok = await evaluate(`!!(window.__starMap && window.__starMap.state && document.querySelectorAll('#mapSvg .star-node').length)`);
+      return ok ? true : null;
+    }, '应用启动');
+  };
+
+  await boot(baseUrl);
+
+  /* ---------- 1. 初始加载 ---------- */
+  await step('初始加载与示例数据', async () => {
+    const b = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      return {
+        title: document.title, mode: s.mode, people: s.data.people.length,
+        constellations: s.data.constellations.length, relations: s.data.relations.length,
+        nav: document.querySelectorAll('#constellationNav [data-view-id]').length,
+        stars: document.querySelectorAll('#mapSvg .star-node').length,
+        bannerVisible: !document.querySelector('#demoBanner').hidden && getComputedStyle(document.querySelector('#demoBanner')).display !== 'none',
+        peopleCodes: s.data.people.map(p => p.code),
+        errors: window.__pageErrors.slice(),
+      };
+    })()`);
+    stateDump.boot = b;
+    assert(b.title.includes('人物星图'), '标题应包含“人物星图”');
+    assert(b.mode === 'edit', '初始应为编辑模式');
+    assert(b.people >= 10, '示例应至少有 10 人');
+    assert(b.constellations >= 3, '示例应至少有 3 个星座');
+    assert(b.nav >= 4, '侧栏应有“全部”与多个星座');
+    assert(b.stars >= 10, '地图应渲染星星节点');
+    assert(b.bannerVisible, '首次打开应显示示例提示条');
+    assert(b.peopleCodes.includes('P001') && b.peopleCodes.includes('P010'), '示例数据编号应为 P001…P010');
+    assert(b.errors.length === 0, `页面错误：${b.errors.join(' | ')}`);
+    await sleep(800);
+    await screenshot('01-boot.png');
+    log(`初始：${b.people} 人，${b.constellations} 星座，${b.stars} 颗星`);
+  });
+
+  /* ---------- 2. 搜索 ---------- */
+  await step('按姓名/编号搜索并定位', async () => {
+    const s = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const p1 = s.data.people.find(p => p.code === 'P001');
+      const p2 = s.data.people.find(p => p.code === 'P002');
+      const inp = document.querySelector('#searchInput');
+      inp.value = p1.name.slice(0, 1);
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      const panel = document.querySelector('#searchPanel');
+      const byName = {
+        visible: !panel.hidden, count: panel.querySelectorAll('[data-action="search-result"]').length,
+        panelText: panel.innerText.slice(0, 160),
+      };
+      inp.value = p1.name;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      const nameHit = { selected: s.selectedPersonId, expected: p1.id, searchValue: inp.value, panelHidden: panel.hidden };
+      inp.value = p2.code;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      const codeCount = panel.querySelectorAll('[data-action="search-result"]').length;
+      inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      const codeHit = { selected: s.selectedPersonId, expected: p2.id, searchValue: inp.value, panelHidden: panel.hidden };
+      return { p1: { id: p1.id, name: p1.name }, p2: { id: p2.id, name: p2.name }, byName, codeCount, nameHit, codeHit, inspector: document.querySelector('#inspector').innerText.includes(p2.name) };
+    })()`);
+    assert(s.byName.visible && s.byName.count >= 1, '按姓名输入应显示搜索结果');
+    assert(s.codeCount >= 1, '按编号输入应显示搜索结果');
+    assert(s.nameHit.selected === s.p1.id, '按姓名回车应选中 P001');
+    assert(s.nameHit.searchValue === '' && s.nameHit.panelHidden, '定位后应清空搜索框并收起面板');
+    assert(s.codeHit.selected === s.p2.id, '按编号回车应选中 P002');
+    assert(s.codeHit.searchValue === '' && s.codeHit.panelHidden, '按编号定位后应清空搜索框');
+    assert(s.inspector, '右侧应显示选中人物的资料');
+    stateDump.search = { p1: s.p1, p2: s.p2 };
+    await screenshot('02-search.png');
+  });
+
+  /* ---------- 3. 查看模式只读 ---------- */
+  await step('查看模式只读', async () => {
+    await evaluate(`__t.click('#modeView')`);
+    const v = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const label = document.querySelector('#mapSvg .rel-label');
+      const info = {
+        mode: s.mode, bodyView: document.body.classList.contains('mode-view'),
+        editableFields: document.querySelectorAll('#inspector [data-person-field]').length,
+        addButton: !!document.querySelector('#stageHead [data-action="add-person"]'),
+        newButton: !!document.querySelector('#stageHead [data-action="new-constellation"]'),
+        startLink: !!document.querySelector('#inspector [data-action="start-link"]'),
+        editPair: document.querySelectorAll('#inspector [data-action="edit-relation"]').length,
+        readonlyText: document.querySelector('#inspector').innerText.includes('只读'),
+        labelPointerEvents: label ? getComputedStyle(label).pointerEvents : 'no-label',
+      };
+      window.__starMap.openPersonModal();
+      info.modalAfterGuard = !!document.querySelector('#modalRoot .modal');
+      return info;
+    })()`);
+    stateDump.view = v;
+    assert(v.mode === 'view' && v.bodyView, '应切换到查看模式');
+    assert(v.editableFields === 0, '查看模式不应有可编辑字段');
+    assert(!v.addButton && !v.newButton, '查看模式不应有新增入口');
+    assert(!v.startLink && v.editPair === 0, '查看模式不应有关系编辑入口');
+    assert(v.readonlyText, '查看模式应显示只读提示');
+    assert(v.labelPointerEvents === 'none' || v.labelPointerEvents === 'no-label', '查看模式关系标签应禁用点击');
+    assert(!v.modalAfterGuard, '查看模式调用编辑弹窗应被拦截');
+    await screenshot('03-view-mode.png');
+    await evaluate(`__t.click('#modeEdit')`);
+    const back = await evaluate(`({ mode: window.__starMap.state.mode, add: !!document.querySelector('#stageHead [data-action="add-person"]') })`);
+    assert(back.mode === 'edit' && back.add, '应切回编辑模式并恢复新增入口');
+  });
+
+  /* ---------- 4. 添加人物（含星座成员） ---------- */
+  await step('添加人物并自动保存', async () => {
+    const added = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      __t.click('#stageHead [data-action="add-person"]');
+      const form = document.querySelector('#personForm');
+      if (!form) return { error: 'no person form' };
+      const put = (name, value) => { const el = form.elements.namedItem(name); el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); };
+      put('name', ${JSON.stringify(T.personName)});
+      put('code', ${JSON.stringify(T.personCode)});
+      put('birthDate', '2004-03-05');
+      put('role', '生活委员');
+      put('personality', '靠谱');
+      put('notes', 'E2E 添加');
+      const cb = form.querySelector('[data-new-member-check]');
+      let cid = '';
+      if (cb) {
+        cid = cb.value;
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+        const role = form.querySelector('[data-new-member-role="' + cid + '"]');
+        if (role) role.value = 'E2E成员';
+      }
+      form.requestSubmit();
+      const p = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      const c = cid ? s.data.constellations.find(x => x.id === cid) : null;
+      return {
+        cid, exists: !!p, id: p ? p.id : null,
+        inGroup: c && p ? c.members.some(m => m.personId === p.id) : false,
+        modalClosed: !document.querySelector('#modalRoot .modal'),
+        selected: s.selectedPersonId, demo: s.data.meta.demo,
+        bannerHidden: document.querySelector('#demoBanner').hidden,
+        stored: (localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) || '').includes(${JSON.stringify(T.personName)}),
+        people: s.data.people.length,
+      };
+    })()`);
+    stateDump.added = added;
+    assert(!added.error, '添加人物弹窗应能打开');
+    assert(added.exists && added.id, '新人物应保存');
+    assert(added.inGroup, '新人物应加入所选星座');
+    assert(added.modalClosed, '提交后弹窗应关闭');
+    assert(added.selected === added.id, '添加后应自动选中新人物');
+    assert(added.demo === false, '编辑后示例标记应清除');
+    assert(added.bannerHidden, '开始编辑后提示条应隐藏');
+    assert(added.stored, '新人物应写入 localStorage');
+    await screenshot('04-person-added.png');
+  });
+
+  /* ---------- 5. 检查器实时字段与校验 ---------- */
+  await step('检查器实时编辑与校验', async () => {
+    const live = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const p = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      const field = (name) => document.querySelector('#inspector [data-person-field="' + name + '"]');
+      const personality = field('personality');
+      personality.value = '细心靠谱';
+      personality.dispatchEvent(new Event('input', { bubbles: true }));
+      const afterPersonality = p.personality;
+      const stored = (localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) || '').includes('细心靠谱');
+      const name = field('name');
+      name.focus(); name.value = '';
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+      const nameErr = document.querySelector('[data-error-for="name"]')?.textContent || '';
+      const nameStateAfterBad = p.name;
+      name.blur();
+      const nameRestored = name.value;
+      const other = s.data.people.find(x => x.id !== p.id);
+      const code = field('code');
+      code.focus(); code.value = other.code;
+      code.dispatchEvent(new Event('input', { bubbles: true }));
+      const codeErr = document.querySelector('[data-error-for="code"]')?.textContent || '';
+      const codeStateAfterBad = p.code;
+      code.blur();
+      const codeRestored = code.value;
+      name.focus(); name.value = ${JSON.stringify(T.renamed)};
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+      name.blur();
+      return {
+        afterPersonality, stored, nameErr, nameStateAfterBad, nameRestored, codeErr, codeStateAfterBad, codeRestored,
+        name: p.name, hero: document.querySelector('#inspector [data-ref="hero-name"]')?.textContent,
+      };
+    })()`);
+    stateDump.live = live;
+    assert(live.afterPersonality === '细心靠谱', '性格应实时写入');
+    assert(live.stored, '实时字段应写入 localStorage');
+    assert(live.nameErr.includes('姓名不能为空'), '空姓名应提示');
+    assert(live.nameStateAfterBad === T.personName, '空姓名不应写入数据');
+    assert(live.nameRestored === T.personName, '失焦后应恢复原姓名');
+    assert(live.codeErr.includes('编号'), '重复编号应提示');
+    assert(live.codeStateAfterBad === T.personCode, '重复编号不应写入数据');
+    assert(live.codeRestored === T.personCode, '失焦后应恢复原编号');
+    assert(live.name === T.renamed, '合法姓名应实时写入');
+    assert(live.hero === T.renamed, '资料标题应实时更新');
+  });
+
+  /* ---------- 6. 新建星座 / 成员 / 关系 CRUD ---------- */
+  await step('新建星座、自动情境关系与关系 CRUD', async () => {
+    const nc = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const pNew = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      const pRef = s.data.people.find(x => x.code === 'P001');
+      __t.click('#stageHead [data-action="new-constellation"]');
+      const form = document.querySelector('#constellationForm');
+      if (!form) return { error: 'no constellation form' };
+      form.elements.namedItem('name').value = ${JSON.stringify(T.constellation)};
+      const type = form.querySelector('input[name="type"][value="class"]');
+      if (type) type.checked = true;
+      form.elements.namedItem('defaultRelation').value = '同班同学';
+      form.elements.namedItem('description').value = 'E2E 测试星座';
+      const check = (id) => {
+        const cb = form.querySelector('[data-member-check][value="' + id + '"]');
+        if (!cb) return false;
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+        const role = form.querySelector('[data-member-role="' + id + '"]');
+        if (role) role.value = '成员';
+        return true;
+      };
+      const ok1 = check(pNew.id), ok2 = check(pRef.id);
+      form.requestSubmit();
+      const c = s.data.constellations.find(x => x.name === ${JSON.stringify(T.constellation)});
+      return {
+        ok1, ok2, cid: c ? c.id : null, members: c ? c.members.length : 0,
+        active: s.activeId, modalClosed: !document.querySelector('#modalRoot .modal'),
+        defaultRelation: c ? c.defaultRelation : null,
+      };
+    })()`);
+    stateDump.newConstellation = nc;
+    assert(!nc.error, '新建星座弹窗应能打开');
+    assert(nc.ok1 && nc.ok2, '应能勾选两位成员');
+    assert(nc.cid && nc.members === 2, '新星座应保存两位成员');
+    assert(nc.modalClosed && nc.active === nc.cid, '创建后应定位到新星座');
+    assert(nc.defaultRelation === '同班同学', '默认关系应保存');
+    const cid = nc.cid;
+
+    const auto = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const pNew = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      window.__starMap.selectPerson(pNew.id, ${JSON.stringify(cid)});
+      return { inspector: document.querySelector('#inspector').innerText, hasBtn: !!document.querySelector('#inspector [data-action="start-link"]') };
+    })()`);
+    assert(auto.inspector.includes('同班同学'), '同一星座成员应自动显示默认情境关系');
+    assert(auto.hasBtn, '检查器应有建立关系入口');
+
+    const link = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const pNew = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      const pRef = s.data.people.find(x => x.code === 'P001');
+      __t.click('#inspector [data-action="start-link"]');
+      const linking = !!s.linking;
+      const zoomScale = s.zoom.scale;
+      const star = document.querySelector('#mapSvg .star-node[data-cid="${cid}"][data-person-id="' + pRef.id + '"]');
+      const found = !!star;
+      if (star) star.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      return {
+        linking, found, zoomScale, modal: !!document.querySelector('#modalRoot .modal'),
+        label: document.querySelector('#relation-label')?.value || '',
+      };
+    })()`);
+    stateDump.link = link;
+    assert(link.linking, '点击建立关系后应进入连线状态');
+    assert(link.found, '新星座中应有目标星星');
+    assert(link.zoomScale === 1, '连线模式应保持全图可见');
+    assert(link.modal, '点击同星座另一颗星应弹出关系弹窗');
+    assert(link.label === '同班同学', '关系弹窗应带默认关系作为建议标签');
+
+    const rel = await evaluate(`(() => {
+      const input = document.querySelector('#relation-label');
+      input.value = '一起做项目';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#relationForm').requestSubmit();
+      const s = window.__starMap.state;
+      const pNew = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      const pRef = s.data.people.find(x => x.code === 'P001');
+      const r = s.data.relations.find(x => x.constellationId === ${JSON.stringify(cid)} && ((x.fromId === pNew.id && x.toId === pRef.id) || (x.fromId === pRef.id && x.toId === pNew.id)));
+      return { exists: !!r, id: r?.id, label: r?.label, modalClosed: !document.querySelector('#modalRoot .modal') };
+    })()`);
+    stateDump.relation = rel;
+    assert(rel.exists && rel.id, '显式关系应保存');
+    assert(rel.label === '一起做项目', '显式关系标签应正确');
+    assert(rel.modalClosed, '关系保存后弹窗应关闭');
+    await screenshot('05-constellation.png');
+
+    const edited = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const pNew = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      window.__starMap.selectPerson(pNew.id, ${JSON.stringify(cid)});
+      const btn = document.querySelector('#inspector [data-action="edit-relation"][data-relation-id="${rel.id}"]');
+      if (!btn) return { error: 'no edit-relation button', inspector: document.querySelector('#inspector').innerText.slice(0, 300) };
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      const input = document.querySelector('#relation-label');
+      input.value = '项目搭档';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#relationForm').requestSubmit();
+      const r = s.data.relations.find(x => x.id === ${JSON.stringify(rel.id)});
+      return { label: r?.label, modalClosed: !document.querySelector('#modalRoot .modal') };
+    })()`);
+    assert(!edited.error, `关系编辑入口应存在 ${edited.error || ''}`);
+    assert(edited.label === '项目搭档', '关系标签应可编辑');
+    assert(edited.modalClosed, '关系编辑后弹窗应关闭');
+
+    const deleted = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const pNew = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      window.__starMap.selectPerson(pNew.id, ${JSON.stringify(cid)});
+      const btn = document.querySelector('#inspector [data-action="edit-relation"][data-relation-id="${rel.id}"]');
+      if (!btn) return { error: 'no edit-relation button for delete' };
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      __t.click('#modalRoot [data-action="delete-relation"]');
+      const confirmExists = !!document.querySelector('#modalRoot [data-action="confirm-ok"]');
+      __t.click('#modalRoot [data-action="confirm-ok"]');
+      return {
+        confirmExists, removed: !s.data.relations.some(x => x.id === ${JSON.stringify(rel.id)}),
+        modalClosed: !document.querySelector('#modalRoot .modal'),
+      };
+    })()`);
+    assert(!deleted.error, `关系删除入口应存在 ${deleted.error || ''}`);
+    assert(deleted.confirmExists, '删除关系应弹确认');
+    assert(deleted.removed, '确认后关系应删除');
+    assert(deleted.modalClosed, '删除确认后弹窗应关闭');
+
+    const ren = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      __t.click('#stageHead [data-action="edit-constellation"]');
+      const form = document.querySelector('#constellationForm');
+      if (!form) return { error: 'no edit constellation form' };
+      form.elements.namedItem('name').value = ${JSON.stringify(T.renamedConstellation)};
+      form.elements.namedItem('description').value = 'E2E 测试星座已改名';
+      form.requestSubmit();
+      const c = s.data.constellations.find(x => x.id === ${JSON.stringify(cid)});
+      return { name: c?.name, modalClosed: !document.querySelector('#modalRoot .modal') };
+    })()`);
+    assert(!ren.error, '编辑星座弹窗应能打开');
+    assert(ren.name === T.renamedConstellation, '星座名称应可编辑');
+    assert(ren.modalClosed, '星座编辑后弹窗应关闭');
+    await screenshot('06-constellation-renamed.png');
+    stateDump.constellationId = cid;
+  });
+
+  /* ---------- 7. 导出 ---------- */
+  await step('全部/单人/模板导出', async () => {
+    await evaluate(`(() => {
+      window.__origAnchorClick = HTMLAnchorElement.prototype.click;
+      window.__downloads = [];
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download) { window.__downloads.push({ href: this.href, name: this.download }); return; }
+        return window.__origAnchorClick.call(this);
+      };
+      return true;
+    })()`);
+    await evaluate(`__t.click('#btnData')`);
+    await evaluate(`__t.act('export-all-json')`);
+    const jsonDl = await evaluate(`(async () => {
+      const d = window.__downloads[window.__downloads.length - 1];
+      return { name: d.name, text: await (await fetch(d.href)).text() };
+    })()`);
+    const allJson = JSON.parse(jsonDl.text);
+    assert(jsonDl.name.endsWith('.json'), '全部 JSON 文件名应以 .json 结尾');
+    assert(allJson.format === 'character-star-map' && allJson.data && allJson.data.people.length >= 10, '全部 JSON 结构应正确');
+    assert(allJson.data.people.some(p => p.code === T.personCode), '全部 JSON 应包含新增人物');
+    results.artifacts.allJson = path.join(OUT, 'export-all.json');
+    fs.writeFileSync(results.artifacts.allJson, jsonDl.text);
+
+    await evaluate(`__t.act('export-all-csv')`);
+    const csvDl = await evaluate(`(async () => {
+      const d = window.__downloads[window.__downloads.length - 1];
+      return { name: d.name, text: await (await fetch(d.href)).text() };
+    })()`);
+    assert(csvDl.name.endsWith('.csv'), '全部 CSV 文件名应以 .csv 结尾');
+    assert(csvDl.text.replace(/^\uFEFF/, '').startsWith('编号,姓名,出生日期,职务,性格,备注,星座,关系'), 'CSV 表头应正确');
+    assert(csvDl.text.includes(T.renamed), '全部 CSV 应包含新人物');
+    results.artifacts.allCsv = path.join(OUT, 'export-all.csv');
+    fs.writeFileSync(results.artifacts.allCsv, csvDl.text);
+
+    await evaluate(`__t.act('download-template')`);
+    const tplDl = await evaluate(`(async () => {
+      const d = window.__downloads[window.__downloads.length - 1];
+      return { name: d.name, text: await (await fetch(d.href)).text() };
+    })()`);
+    assert(tplDl.name.includes('CSV导入模板'), '应下载 CSV 导入模板');
+    assert(tplDl.text.includes('P101') && tplDl.text.includes('星座'), '模板应包含示例行与说明列');
+
+    await evaluate(`__t.act('close-modal')`);
+    const personDl = await evaluate(`(async () => {
+      const s = window.__starMap.state;
+      const p = s.data.people.find(x => x.code === ${JSON.stringify(T.personCode)});
+      window.__starMap.selectPerson(p.id, ${JSON.stringify(stateDump.constellationId)});
+      __t.click('#inspector [data-action="export-person"]');
+      const d = window.__downloads[window.__downloads.length - 1];
+      return { name: d.name, text: await (await fetch(d.href)).text() };
+    })()`);
+    const personJson = JSON.parse(personDl.text);
+    assert(personDl.name.endsWith('.json'), '单人 JSON 文件名应以 .json 结尾');
+    assert(personJson.format === 'star-map-person' && personJson.person?.code === T.personCode, '单人 JSON 应包含人物');
+    assert(Array.isArray(personJson.constellations), '单人 JSON 应包含星座归属');
+    results.artifacts.personJson = path.join(OUT, 'export-person.json');
+    fs.writeFileSync(results.artifacts.personJson, personDl.text);
+    results.artifacts.exports = { json: jsonDl.name, csv: csvDl.name, template: tplDl.name, person: personDl.name };
+    await evaluate(`window.__exportedAllJson = ${JSON.stringify(jsonDl.text)}`);
+  });
+
+  /* ---------- 8. 粘贴导入、文件导入、JSON 合并 ---------- */
+  await step('批量粘贴导入与文件导入', async () => {
+    const csv = [
+      '编号,姓名,出生日期,职务,性格,备注,星座,关系',
+      'P777,导入甲,2002-02-02,组员,开朗,导入测试,301 宿舍:宿舍:成员|导入星座E2E:社团:成员,301 宿舍:P001:老乡',
+      'P778,导入乙,2001-01-01,组长,沉稳,,导入星座E2E:社团:组长,',
+    ].join('\n');
+    const before = await evaluate(`({ people: window.__starMap.state.data.people.length, constellations: window.__starMap.state.data.constellations.length, relations: window.__starMap.state.data.relations.length })`);
+    await evaluate(`__t.click('#btnData')`);
+    const pasted = await evaluate(`(() => {
+      const ta = document.querySelector('#dataPaste');
+      ta.value = ${JSON.stringify(csv)};
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      __t.act('parse-paste');
+      return { stage: window.__starMap.state.modal?.stage, modal: !!document.querySelector('#modalRoot .modal'), text: document.querySelector('#modalRoot').innerText.slice(0, 200) };
+    })()`);
+    assert(pasted.modal && pasted.stage === 'preview', '粘贴后应进入导入预览');
+    await evaluate(`__t.act('confirm-import')`);
+    const afterPaste = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      return {
+        people: s.data.people.length, constellations: s.data.constellations.length, relations: s.data.relations.length,
+        p777: !!s.data.people.find(x => x.code === 'P777'), p778: !!s.data.people.find(x => x.code === 'P778'),
+        group: !!s.data.constellations.find(x => x.name === ${JSON.stringify(T.importGroup)}),
+        rel: !!s.data.relations.find(x => x.label === '老乡'),
+        p777In301: s.data.constellations.find(x => x.name === '301 宿舍')?.members.some(m => m.personId === s.data.people.find(p => p.code === 'P777')?.id),
+        modalClosed: !document.querySelector('#modalRoot .modal'),
+      };
+    })()`);
+    assert(afterPaste.p777 && afterPaste.p778, '粘贴导入应创建两位人物');
+    assert(afterPaste.group, '粘贴导入应创建新星座');
+    assert(afterPaste.rel, '粘贴导入应创建显式关系');
+    assert(afterPaste.p777In301, '粘贴导入应保留多星座成员');
+    assert(afterPaste.modalClosed, '导入确认后弹窗应关闭');
+    assert(afterPaste.constellations === before.constellations + 1, '应只新增一个星座');
+    results.artifacts.importPaste = { before, after: afterPaste };
+
+    const fileCsv = ['编号,姓名,出生日期,职务,性格,备注,星座,关系', 'P779,文件导入,,,开朗,,,'].join('\n');
+    await evaluate(`__t.click('#btnData')`);
+    await evaluate(`(() => {
+      const input = document.querySelector('#dataFileInput');
+      const file = new File([${JSON.stringify(fileCsv)}], 'e2e-import.csv', { type: 'text/csv' });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    await waitFor(() => evaluate(`window.__starMap.state.modal && window.__starMap.state.modal.stage === 'preview'`), '文件解析导入预览');
+    await evaluate(`__t.act('confirm-import')`);
+    const afterFile = await evaluate(`({ p779: !!window.__starMap.state.data.people.find(x => x.code === 'P779'), modalClosed: !document.querySelector('#modalRoot .modal') })`);
+    assert(afterFile.p779, '文件导入应创建 P779');
+    assert(afterFile.modalClosed, '文件导入确认后弹窗应关闭');
+    results.artifacts.importFile = afterFile;
+
+    const beforeJsonMerge = await evaluate(`({ people: window.__starMap.state.data.people.length, constellations: window.__starMap.state.data.constellations.length, relations: window.__starMap.state.data.relations.length })`);
+    await evaluate(`__t.click('#btnData')`);
+    await evaluate(`(() => {
+      const ta = document.querySelector('#dataPaste');
+      ta.value = window.__exportedAllJson;
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      __t.act('parse-paste');
+      return true;
+    })()`);
+    assert(await evaluate(`window.__starMap.state.modal?.stage === 'preview'`), 'JSON 粘贴应进入预览');
+    await evaluate(`__t.act('confirm-import')`);
+    const afterJsonMerge = await evaluate(`({ people: window.__starMap.state.data.people.length, constellations: window.__starMap.state.data.constellations.length, relations: window.__starMap.state.data.relations.length, modalClosed: !document.querySelector('#modalRoot .modal') })`);
+    assert(afterJsonMerge.people === beforeJsonMerge.people, 'JSON 合并同一批编号不应重复添加人物');
+    assert(afterJsonMerge.constellations === beforeJsonMerge.constellations, 'JSON 合并不应重复创建星座');
+    assert(afterJsonMerge.relations === beforeJsonMerge.relations, 'JSON 合并不应重复添加关系');
+    assert(afterJsonMerge.modalClosed, 'JSON 合并后弹窗应关闭');
+    results.artifacts.importJsonMerge = { before: beforeJsonMerge, after: afterJsonMerge };
+  });
+
+  /* ---------- 9. 地图缩放与拖拽 ---------- */
+  await step('地图滚轮缩放、重置与拖拽', async () => {
+    await evaluate(`window.__starMap.goToView('all')`);
+    const before = await evaluate(`({ zoom: { ...window.__starMap.state.zoom }, stars: document.querySelectorAll('#mapSvg .star-node').length })`);
+    assert(before.stars >= 10, '全部视图应显示全部星星');
+    const center = await evaluate(`(() => { const r = document.querySelector('#mapSvg').getBoundingClientRect(); return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 }; })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: center.x, y: center.y, deltaX: 0, deltaY: -240 });
+    await sleep(120);
+    const afterWheel = await evaluate(`({ zoom: { ...window.__starMap.state.zoom }, transform: document.querySelector('#mapSvg .scene')?.getAttribute('transform') || '' })`);
+    assert(afterWheel.zoom.scale > before.zoom.scale * 1.05, '滚轮应放大星图');
+    await screenshot('07-map-zoomed.png');
+    await evaluate(`__t.click('#zoomReset')`);
+    const reset = await evaluate(`({ zoom: { ...window.__starMap.state.zoom } })`);
+    assert(Math.abs(reset.zoom.scale - 1) < 0.001 && Math.abs(reset.zoom.tx) < 0.001 && Math.abs(reset.zoom.ty) < 0.001, '重置应恢复 1x 居中');
+
+    const blank = await evaluate(`(() => {
+      const svg = document.querySelector('#mapSvg'); const r = svg.getBoundingClientRect();
+      const pts = [[0.08, 0.25], [0.08, 0.5], [0.08, 0.75], [0.92, 0.25], [0.92, 0.5], [0.92, 0.75], [0.5, 0.1], [0.5, 0.9]];
+      for (const p of pts) {
+        const x = r.left + r.width * p[0], y = r.top + r.height * p[1];
+        const el = document.elementFromPoint(x, y);
+        if (el && el.closest('#mapSvg') && !el.closest('.star-node') && !el.closest('.rel-label') && !el.closest('.map-hint') && !el.closest('.map-controls')) return { x, y, hit: el.tagName + '.' + (el.getAttribute('class') || '') };
+      }
+      return { x: r.left + r.width * 0.08, y: r.top + r.height * 0.5, fallback: true };
+    })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: blank.x, y: blank.y });
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: blank.x, y: blank.y, button: 'left', buttons: 1, clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: blank.x + 90, y: blank.y + 45, button: 'left', buttons: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: blank.x + 90, y: blank.y + 45, button: 'left', buttons: 0, clickCount: 1 });
+    await sleep(150);
+    const afterDrag = await evaluate(`({ zoom: { ...window.__starMap.state.zoom }, blank: ${JSON.stringify(blank)} })`);
+    assert(Math.abs(afterDrag.zoom.tx - before.zoom.tx) > 1 || Math.abs(afterDrag.zoom.ty - before.zoom.ty) > 1, `拖拽应平移星图（before=${before.zoom.tx},${before.zoom.ty} after=${afterDrag.zoom.tx},${afterDrag.zoom.ty}）`);
+    await evaluate(`__t.click('#zoomReset')`);
+    results.artifacts.map = { before, afterWheel, afterDrag };
+  });
+
+  /* ---------- 10. 删除人物与确认弹窗 ---------- */
+  await step('删除人物并从星座/关系中清理', async () => {
+    const deleted = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const p = s.data.people.find(x => x.code === 'P778');
+      if (!p) return { error: 'P778 missing' };
+      window.__starMap.locatePerson(p.id);
+      const btn = document.querySelector('#inspector [data-action="delete-person"]');
+      if (!btn) return { error: 'no delete-person button' };
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      const confirm = !!document.querySelector('#modalRoot [data-action="confirm-ok"]');
+      __t.click('#modalRoot [data-action="confirm-ok"]');
+      return {
+        confirm, gone: !s.data.people.some(x => x.id === p.id),
+        memberLeft: s.data.constellations.every(c => c.members.every(m => m.personId !== p.id)),
+        relLeft: s.data.relations.every(r => r.fromId !== p.id && r.toId !== p.id),
+        selectedGone: s.selectedPersonId !== p.id,
+        modalClosed: !document.querySelector('#modalRoot .modal'),
+      };
+    })()`);
+    assert(!deleted.error, `应能定位并删除 P778（${deleted.error || ''}）`);
+    assert(deleted.confirm, '删除人物应弹确认');
+    assert(deleted.gone, '确认后人物应删除');
+    assert(deleted.memberLeft, '删除人物应清理所有星座成员关系');
+    assert(deleted.relLeft, '删除人物应清理关系引用');
+    assert(deleted.selectedGone, '删除后不应继续选中该人物');
+    assert(deleted.modalClosed, '删除确认后弹窗应关闭');
+    stateDump.delete = deleted;
+  });
+
+  /* ---------- 11. PDF ---------- */
+  await step('生成打印 DOM 与 PDF', async () => {
+    await evaluate(`window.__starMap.goToView('all')`);
+    const info = await evaluate(`(() => {
+      window.print = () => {};
+      const payload = window.__starMap.printPdf();
+      const root = document.querySelector('#printRoot');
+      return {
+        pageCount: payload && payload.pageCount, title: payload && payload.title,
+        pages: root.querySelectorAll('.pdf-page').length,
+        maps: root.querySelectorAll('.pdf-map-svg').length,
+        cover: root.querySelectorAll('.pdf-cover').length,
+        tables: root.querySelectorAll('.pdf-table').length,
+        htmlLength: root.innerHTML.length,
+      };
+    })()`);
+    stateDump.pdf = info;
+    assert(info.pageCount >= 5, 'PDF 应包含封面、星图和人物页（至少 5 页）');
+    assert(info.pages === info.pageCount, '打印 DOM 的逻辑页数应与页脚总页数一致');
+    assert(info.cover === 1, '应生成封面');
+    assert(info.maps >= 1, '应生成星图 SVG');
+    assert(info.tables >= 1, '应生成人物/关系表格');
+    const pdf = await send('Page.printToPDF', { printBackground: true, preferCSSPageSize: true });
+    const pdfFile = path.join(OUT, 'star-map.pdf');
+    fs.writeFileSync(pdfFile, Buffer.from(pdf.data, 'base64'));
+    results.artifacts.pdf = pdfFile;
+    const size = fs.statSync(pdfFile).size;
+    assert(size > 20000, `PDF 文件应非空（${size} bytes）`);
+    log(`PDF：${info.pageCount} 个逻辑页面，${size} bytes`);
+    await sleep(500);
+  });
+
+  /* ---------- 12. 刷新持久化 ---------- */
+  await step('刷新后 localStorage 持久化', async () => {
+    const before = await evaluate(`(() => { const s = window.__starMap.state; return { people: s.data.people.length, constellations: s.data.constellations.length, relations: s.data.relations.length, p779: !!s.data.people.find(x => x.code === 'P779'), p778: !!s.data.people.find(x => x.code === 'P778'), banner: document.querySelector('#demoBanner').hidden, metaDemo: s.data.meta.demo }; })()`);
+    await send('Page.reload', { ignoreCache: true });
+    await waitFor(async () => evaluate(`!!(window.__starMap && window.__starMap.state && document.querySelectorAll('#mapSvg .star-node').length)`), '刷新后启动');
+    const after = await evaluate(`(() => { const s = window.__starMap.state; return { people: s.data.people.length, constellations: s.data.constellations.length, relations: s.data.relations.length, p779: !!s.data.people.find(x => x.code === 'P779'), p778: !!s.data.people.find(x => x.code === 'P778'), bannerHidden: document.querySelector('#demoBanner').hidden, bannerDisplay: getComputedStyle(document.querySelector('#demoBanner')).display, metaDemo: s.data.meta.demo, mode: s.mode, title: document.title }; })()`);
+    stateDump.reload = { before, after };
+    assert(after.people === before.people, '刷新后人物数量应保持');
+    assert(after.constellations === before.constellations, '刷新后星座数量应保持');
+    assert(after.relations === before.relations, '刷新后关系数量应保持');
+    assert(after.p779 === true && after.p778 === false, '刷新后应保留 P779、不复活已删除的 P778');
+    assert(after.bannerHidden || after.bannerDisplay === 'none', '刷新后示例提示条应保持关闭');
+    assert(after.mode === 'edit', '刷新后应回到编辑模式');
+    assert(after.title.includes('人物星图'), '刷新后标题应恢复');
+    await sleep(800);
+    await screenshot('08-reloaded.png');
+  });
+
+  /* ---------- 13. file:// 直接打开 ---------- */
+  await step('file:// 离线打开', async () => {
+    const fileUrl = pathToFileURL(path.join(ROOT, 'index.html')).href;
+    await send('Page.navigate', { url: fileUrl });
+    await waitFor(async () => evaluate(`!!(window.__starMap && window.__starMap.state && document.querySelectorAll('#mapSvg .star-node').length)`), 'file:// 页面启动');
+    const off = await evaluate(`({ title: document.title, people: window.__starMap.state.data.people.length, stars: document.querySelectorAll('#mapSvg .star-node').length, banner: !document.querySelector('#demoBanner').hidden, errors: window.__pageErrors.slice() })`);
+    stateDump.file = off;
+    assert(off.title.includes('人物星图'), '离线打开应有标题');
+    assert(off.people >= 10 && off.stars >= 10, '离线打开示例应可渲染');
+    assert(off.errors.length === 0, `离线打开无页面错误：${off.errors.join(' | ')}`);
+    await sleep(800);
+    await screenshot('09-file-open.png');
+  });
+
+  const finalErrors = await evaluate(`window.__pageErrors.slice()`);
+  assert(cdpExceptions.length === 0, `CDP 未捕获异常：${cdpExceptions.join(' | ')}`);
+  assert(finalErrors.length === 0, `最终页面错误：${finalErrors.join(' | ')}`);
+  assert(consoleErrors.length === 0, `控制台错误：${consoleErrors.join(' | ')}`);
+  results.errors = { consoleErrors, consoleWarnings, cdpExceptions, pageErrors: finalErrors };
+}
+
+const cleanup = async () => {
+  try { if (ws && ws.readyState === WebSocket.OPEN) ws.close(); } catch {}
+  try { if (chromeProc && !chromeProc.killed) chromeProc.kill(); } catch {}
+  try { server.close(); } catch {}
+  if (profileDir) {
+    for (let i = 0; i < 6; i++) {
+      try { fs.rmSync(profileDir, { recursive: true, force: true }); break; } catch { await sleep(250); }
+    }
+  }
+};
+
+try {
+  logStart = Date.now();
+  await run();
+  results.ok = true;
+  results.state = stateDump;
+  log(`全部通过：${results.steps.length} 个场景。`);
+} catch (err) {
+  results.ok = false;
+  results.failure = { message: err && err.message, stack: err && err.stack };
+  console.error('E2E 失败：', err && (err.stack || err.message || err));
+  try {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(OUT, 'failure.png'), Buffer.from(shot.data, 'base64'));
+      try {
+        const html = await evaluate(`document.documentElement.outerHTML`);
+        fs.writeFileSync(path.join(OUT, 'failure.html'), html || '');
+      } catch {}
+    }
+  } catch {}
+} finally {
+  results.console = { consoleErrors, consoleWarnings, cdpExceptions };
+  fs.writeFileSync(path.join(OUT, 'e2e-result.json'), JSON.stringify(results, null, 2));
+  await cleanup();
+  process.exit(results.ok ? 0 : 1);
+}
