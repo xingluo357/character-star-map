@@ -1092,8 +1092,15 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
 .data-section + .data-section { padding-top: 17px; border-top: 1px solid var(--line); }
 .data-section h3 { margin: 0; color: var(--text-soft); font-size: 12px; font-weight: 600; letter-spacing: 0.05em; }
 .data-section p { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
+.data-section p code, .data-file-status code { padding: 1px 4px; border-radius: 4px; background: rgba(127, 227, 220, 0.06); color: #bfe6e2; font-family: var(--font-mono); font-size: 0.95em; }
 .data-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .data-section .btn { min-height: 32px; padding: 0; font-size: 11.5px; }
+.data-file-status { display: flex; align-items: flex-start; gap: 7px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: rgba(6, 10, 21, 0.3); color: var(--muted); font-size: 11px; line-height: 1.7; }
+.data-file-status .icon { width: 14px; height: 14px; margin-top: 2px; flex: 0 0 auto; color: var(--muted); }
+.data-file-status.is-ok { color: #b8e8d1; border-color: rgba(127, 227, 220, 0.16); background: rgba(127, 227, 220, 0.035); }
+.data-file-status.is-ok .icon { color: var(--ok); }
+.data-file-status.is-warn { color: #e6c98e; border-color: rgba(244, 213, 141, 0.17); background: rgba(244, 213, 141, 0.04); }
+.data-file-status.is-warn .icon { color: var(--gold); }
 
 /* PDF export options modal */
 .pdf-form { display: flex; flex-direction: column; gap: 13px; }

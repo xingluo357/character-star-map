@@ -1,9 +1,13 @@
 {
   "name": "star-map",
   "version": "1.0.0",
-  "private": true,
   "type": "module",
   "description": "离线单文件人物星图：人物、星座与关系可视化",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xingluo357/character-star-map.git"
+  },
   "scripts": {
     "build": "node build.mjs",
     "test": "node tests/e2e.mjs"

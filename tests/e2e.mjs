@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* 人物星图真实浏览器 E2E：Node 静态服务 + Chrome CDP（无第三方依赖）。
    覆盖：加载、搜索、双模式、添加人物、实时字段校验、星座与关系 CRUD、
-   导出、粘贴/文件导入、JSON 合并、地图缩放拖拽、PDF、刷新持久化、file:// 打开。 */
+   导出、粘贴/文件导入、JSON 合并、地图缩放拖拽、PDF、.env 数据文件、刷新持久化、file:// 打开。 */
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -926,7 +926,139 @@ async function run() {
     log(`PDF 选项：已选 1 星座 + 1 人物、关系图关闭；直接下载 ${pdfInfo.images} 页，${pdfInfo.size} bytes；数据未变`);
   });
 
-  /* ---------- 13. 刷新持久化 ---------- */
+  /* ---------- 13. .env 数据文件 ---------- */
+  await step('.env 数据文件导出、导入与自动同步', async () => {
+    await evaluate(`window.__starMap.goToView('all')`);
+    await evaluate(`__t.click('#btnData')`);
+    const envDl = await evaluate(`(async () => {
+      const before = window.__downloads.length;
+      __t.act('download-env');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const d = window.__downloads.slice(before).reverse().find((x) => /\\.env$/i.test(x.name));
+      if (!d) return { error: '没有生成 .env 下载' };
+      const text = await (await fetch(d.href)).text();
+      let parsed;
+      try { parsed = window.__starMap.parseEnvFile(text); } catch (err) { return { error: err.message }; }
+      const s = window.__starMap.state;
+      return {
+        name: d.name,
+        text,
+        hasFormat: text.includes('STAR_MAP_FORMAT=character-star-map.env'),
+        hasVersion: text.includes('STAR_MAP_VERSION=1'),
+        hasData: text.includes('STAR_MAP_DATA='),
+        people: parsed.people.length,
+        constellations: parsed.constellations.length,
+        relations: parsed.relations.length,
+        dataPeople: s.data.people.length,
+        dataConstellations: s.data.constellations.length,
+        dataRelations: s.data.relations.length,
+      };
+    })()`);
+    assert(!envDl.error, envDl.error || '');
+    assert(envDl.name === 'star-map.env', '.env 数据文件应命名为 star-map.env');
+    assert(envDl.hasFormat && envDl.hasVersion && envDl.hasData, '.env 文件应包含格式标识与数据行');
+    assert(envDl.people === envDl.dataPeople && envDl.constellations === envDl.dataConstellations && envDl.relations === envDl.dataRelations, '.env 应包含完整数据');
+    results.artifacts.envFile = path.join(OUT, 'export-data.env');
+    fs.writeFileSync(results.artifacts.envFile, envDl.text);
+
+    await evaluate(`__t.act('close-modal')`);
+    await evaluate(`__t.click('#btnData')`);
+    await evaluate(`(() => {
+      const input = document.querySelector('#dataFileInput');
+      const file = new File([${JSON.stringify(envDl.text)}], 'star-map.env', { type: 'text/plain' });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    await waitFor(() => evaluate(`window.__starMap.state.modal && window.__starMap.state.modal.stage === 'preview'`), '.env 文件导入预览');
+    const envPreview = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      return { stage: s.modal.stage, source: s.modal.sourceName, error: s.modal.error || '' };
+    })()`);
+    assert(envPreview.stage === 'preview' && envPreview.source === 'star-map.env', '.env 文件应进入导入预览');
+    await evaluate(`__t.act('confirm-import')`);
+    const envImported = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      return {
+        people: s.data.people.length,
+        constellations: s.data.constellations.length,
+        relations: s.data.relations.length,
+        modalClosed: !document.querySelector('#modalRoot .modal'),
+      };
+    })()`);
+    assert(envImported.people === envDl.dataPeople && envImported.constellations === envDl.dataConstellations && envImported.relations === envDl.dataRelations, '.env 合并导入应以相同数据结束');
+    assert(envImported.modalClosed, '.env 导入后弹窗应关闭');
+
+    await evaluate(`(() => {
+      window.__origShowSaveFilePicker = window.showSaveFilePicker;
+      window.__envWrites = [];
+      window.__envContent = '';
+      const fakeHandle = {
+        name: 'star-map.env',
+        async queryPermission() { return 'granted'; },
+        async requestPermission() { return 'granted'; },
+        async getFile() { return new File([window.__envContent], 'star-map.env', { type: 'text/plain' }); },
+        async createWritable() {
+          let chunk = '';
+          return {
+            async write(data) { chunk += String(data); },
+            async close() { window.__envContent = chunk; window.__envWrites.push(chunk); },
+          };
+        },
+      };
+      Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, writable: true, value: async () => fakeHandle });
+      window.__starMap.state.dataFile.supported = true;
+      return true;
+    })()`);
+    await evaluate(`__t.click('#btnData')`);
+    const envUi = await evaluate(`({
+      hasBind: !!document.querySelector('#modalRoot [data-action="bind-data-file"]'),
+      hasDownload: !!document.querySelector('#modalRoot [data-action="download-env"]'),
+      hasStatus: !!document.querySelector('#modalRoot .data-file-status'),
+    })`);
+    assert(envUi.hasBind && envUi.hasDownload && envUi.hasStatus, '数据面板应显示 .env 下载、绑定按钮与状态');
+    await evaluate(`__t.act('bind-data-file')`);
+    await waitFor(async () => evaluate(`window.__envWrites.length >= 1 && window.__starMap.state.dataFile.status === 'ready'`), '.env 自动同步初始化', 8000);
+
+    await evaluate(`(() => {
+      const s = window.__starMap.state;
+      const p = s.data.people.find((x) => x.code === 'P001');
+      p.notes = 'ENV_SYNC_' + Date.now();
+      window.__envNote = p.notes;
+      window.__starMap.persistData();
+      return true;
+    })()`);
+    await waitFor(async () => evaluate(`window.__envWrites.length >= 2`), '.env 修改后自动同步', 8000);
+    const envSynced = await evaluate(`(() => {
+      const last = window.__envWrites[window.__envWrites.length - 1];
+      const parsed = window.__starMap.parseEnvFile(last);
+      return {
+        writes: window.__envWrites.length,
+        hasNote: last.includes(window.__envNote),
+        note: parsed.people.find((p) => p.code === 'P001')?.notes,
+        people: window.__starMap.state.data.people.length,
+        status: window.__starMap.state.dataFile.status,
+      };
+    })()`);
+    assert(envSynced.hasNote && envSynced.note === await evaluate(`window.__envNote`), '修改后应自动写入 .env 文件');
+    assert(envSynced.people === envDl.dataPeople, '.env 同步不应删除人物数据');
+
+    await evaluate(`__t.act('unbind-data-file')`);
+    await waitFor(async () => evaluate(`!window.__starMap.state.dataFile.handle && window.__starMap.state.dataFile.status === 'none'`), '.env 断开绑定');
+    await evaluate(`__t.act('close-modal')`);
+    await evaluate(`(() => {
+      if (window.__origShowSaveFilePicker) {
+        Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, writable: true, value: window.__origShowSaveFilePicker });
+      }
+      return true;
+    })()`);
+    results.artifacts.env = { file: envDl.name, people: envDl.dataPeople, writes: envSynced.writes, note: envSynced.note };
+    log(`.env：导出 ${envDl.dataPeople} 人、${envDl.dataConstellations} 星座；导入往返一致；自动同步写入 ${envSynced.writes} 次`);
+  });
+
+  /* ---------- 14. 刷新持久化 ---------- */
   await step('刷新后 localStorage 持久化', async () => {
     const before = await evaluate(`(() => { const s = window.__starMap.state; return { people: s.data.people.length, constellations: s.data.constellations.length, relations: s.data.relations.length, p779: !!s.data.people.find(x => x.code === 'P779'), p778: !!s.data.people.find(x => x.code === 'P778'), banner: document.querySelector('#demoBanner').hidden, metaDemo: s.data.meta.demo }; })()`);
     await send('Page.reload', { ignoreCache: true });
@@ -944,7 +1076,7 @@ async function run() {
     await screenshot('08-reloaded.png');
   });
 
-  /* ---------- 14. file:// 直接打开 ---------- */
+  /* ---------- 15. file:// 直接打开 ---------- */
   await step('file:// 离线打开', async () => {
     const fileUrl = pathToFileURL(path.join(ROOT, 'index.html')).href;
     await send('Page.navigate', { url: fileUrl });

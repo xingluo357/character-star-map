@@ -1100,8 +1100,15 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
 .data-section + .data-section { padding-top: 17px; border-top: 1px solid var(--line); }
 .data-section h3 { margin: 0; color: var(--text-soft); font-size: 12px; font-weight: 600; letter-spacing: 0.05em; }
 .data-section p { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
+.data-section p code, .data-file-status code { padding: 1px 4px; border-radius: 4px; background: rgba(127, 227, 220, 0.06); color: #bfe6e2; font-family: var(--font-mono); font-size: 0.95em; }
 .data-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .data-section .btn { min-height: 32px; padding: 0; font-size: 11.5px; }
+.data-file-status { display: flex; align-items: flex-start; gap: 7px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: rgba(6, 10, 21, 0.3); color: var(--muted); font-size: 11px; line-height: 1.7; }
+.data-file-status .icon { width: 14px; height: 14px; margin-top: 2px; flex: 0 0 auto; color: var(--muted); }
+.data-file-status.is-ok { color: #b8e8d1; border-color: rgba(127, 227, 220, 0.16); background: rgba(127, 227, 220, 0.035); }
+.data-file-status.is-ok .icon { color: var(--ok); }
+.data-file-status.is-warn { color: #e6c98e; border-color: rgba(244, 213, 141, 0.17); background: rgba(244, 213, 141, 0.04); }
+.data-file-status.is-warn .icon { color: var(--gold); }
 
 /* PDF export options modal */
 .pdf-form { display: flex; flex-direction: column; gap: 13px; }
@@ -1637,6 +1644,10 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
      ========================================================= */
   const STORAGE_KEY = 'character-star-map:v1';
   const ONBOARD_KEY = 'character-star-map:onboarded';
+  const DATA_FILE_NAME = 'star-map.env';
+  const DATA_FILE_DB = 'character-star-map-files';
+  const DATA_FILE_STORE = 'handles';
+  const DATA_FILE_KEY = 'main-data';
   const UNGROUPED_ID = '__ungrouped__';
   const MAP_W = 1400;
   const MAP_H = 900;
@@ -2084,6 +2095,15 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
     modal: null,
     hasUnsavedStorageWarning: false,
     demoBannerVisible: false,
+    dataFile: {
+      supported: false,
+      handle: null,
+      name: '',
+      status: 'none',
+      busy: false,
+      lastSyncAt: 0,
+      warned: false,
+    },
   };
 
   function persistData() {
@@ -2098,6 +2118,7 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
         setTimeout(() => toast('浏览器的本地存储不可用或已满，改动可能无法保留。请及时在「数据」里导出备份。', 'warn', 5200), 0);
       }
     }
+    scheduleDataFileSync();
   }
   function readStoredData() {
     try {
@@ -2113,6 +2134,313 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
   }
   function setOnboarded() {
     try { localStorage.setItem(ONBOARD_KEY, '1'); } catch (err) { /* ignore */ }
+  }
+
+  /* =========================================================
+     本地 .env 数据文件（由主程序生成，已被 .gitignore 排除）
+     ========================================================= */
+  function envFileText(data = state.data) {
+    const payload = JSON.parse(JSON.stringify(data || emptyData()));
+    const updatedAt = Number(payload.meta && payload.meta.updatedAt) || Date.now();
+    return [
+      '# 人物星图本地数据文件 · 由主程序生成',
+      '# 请勿上传到 GitHub 或公开分享：文件包含全部人物资料。',
+      'STAR_MAP_FORMAT=character-star-map.env',
+      'STAR_MAP_VERSION=1',
+      `STAR_MAP_UPDATED_AT=${updatedAt}`,
+      `STAR_MAP_DATA=${JSON.stringify(payload)}`,
+      '',
+    ].join('\n');
+  }
+
+  function parseEnvFile(text) {
+    const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
+    let payload = '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('STAR_MAP_DATA=')) payload = trimmed.slice('STAR_MAP_DATA='.length).trim();
+    }
+    if (!payload) throw new Error('不是有效的人物星图 .env 文件：缺少 STAR_MAP_DATA。');
+    let parsed;
+    try {
+      parsed = JSON.parse(payload);
+    } catch (err) {
+      throw new Error(`STAR_MAP_DATA 解析失败：${err.message}`);
+    }
+    const src = parsed && typeof parsed === 'object' && parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+    if (!src || !Array.isArray(src.people)) throw new Error('STAR_MAP_DATA 中缺少人物列表。');
+    return normalizeData(src);
+  }
+
+  function downloadEnvFile() {
+    downloadText(DATA_FILE_NAME, envFileText(), 'text/plain;charset=utf-8');
+    toast('已导出 star-map.env（含全部人物资料，请勿上传到 GitHub）。', 'success', 3400);
+  }
+
+  function dataFileSupported() {
+    return typeof window.showSaveFilePicker === 'function';
+  }
+
+  function dataFileIdbOpen() {
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) {
+        reject(new Error('IndexedDB 不可用'));
+        return;
+      }
+      const req = indexedDB.open(DATA_FILE_DB, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(DATA_FILE_STORE)) req.result.createObjectStore(DATA_FILE_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IndexedDB 打开失败'));
+    });
+  }
+
+  async function dataFileIdbGet() {
+    const db = await dataFileIdbOpen();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(DATA_FILE_STORE, 'readonly');
+        const req = tx.objectStore(DATA_FILE_STORE).get(DATA_FILE_KEY);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error || new Error('IndexedDB 读取失败'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async function dataFileIdbPut(handle) {
+    const db = await dataFileIdbOpen();
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(DATA_FILE_STORE, 'readwrite');
+        tx.objectStore(DATA_FILE_STORE).put(handle, DATA_FILE_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB 保存失败'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB 保存被中止'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async function dataFileIdbDelete() {
+    const db = await dataFileIdbOpen();
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(DATA_FILE_STORE, 'readwrite');
+        tx.objectStore(DATA_FILE_STORE).delete(DATA_FILE_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB 清理失败'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async function dataFilePermission(handle, ask = false) {
+    try {
+      if (ask && typeof handle.requestPermission === 'function') {
+        return (await handle.requestPermission({ mode: 'readwrite' })) === 'granted';
+      }
+      if (typeof handle.queryPermission === 'function') {
+        return (await handle.queryPermission({ mode: 'readwrite' })) === 'granted';
+      }
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  let dataFileSyncTimer = null;
+  async function syncDataFile(manual = false) {
+    const f = state.dataFile;
+    if (!f.handle) {
+      if (manual) toast('还没有绑定本地 .env 文件。', 'info', 2400);
+      return false;
+    }
+    if (f.busy) {
+      if (manual) toast('正在同步，请稍候。', 'info', 2000);
+      return false;
+    }
+    const granted = await dataFilePermission(f.handle, manual);
+    if (!granted) {
+      f.status = 'needs-permission';
+      if (manual || !f.warned) {
+        f.warned = true;
+        toast('需要允许写入 .env 文件，才能继续自动保存。', 'warn', 3800);
+      }
+      if (state.modal && state.modal.type === 'data') renderModal();
+      return false;
+    }
+    f.busy = true;
+    try {
+      const writable = await f.handle.createWritable();
+      await writable.write(envFileText());
+      await writable.close();
+      f.status = 'ready';
+      f.lastSyncAt = Date.now();
+      f.warned = false;
+      if (manual) toast(`已同步到 ${f.name || DATA_FILE_NAME}。`, 'success', 2400);
+      return true;
+    } catch (err) {
+      f.status = 'error';
+      if (manual || !f.warned) {
+        f.warned = true;
+        toast('写入 .env 失败。数据仍在浏览器中，可在「数据」里下载 .env 备份。', 'warn', 4200);
+      }
+      return false;
+    } finally {
+      f.busy = false;
+      if (state.modal && state.modal.type === 'data') renderModal();
+    }
+  }
+
+  function scheduleDataFileSync() {
+    const f = state.dataFile;
+    if (!f || !f.handle || f.status !== 'ready') return;
+    if (dataFileSyncTimer) clearTimeout(dataFileSyncTimer);
+    dataFileSyncTimer = setTimeout(() => {
+      dataFileSyncTimer = null;
+      if (f.busy) { scheduleDataFileSync(); return; }
+      syncDataFile(false);
+    }, 650);
+  }
+
+  async function bindDataFile() {
+    if (state.mode !== 'edit') {
+      toast('请先切换到编辑模式。', 'warn');
+      return;
+    }
+    if (!dataFileSupported()) {
+      state.dataFile.supported = false;
+      state.dataFile.status = 'unsupported';
+      if (state.modal && state.modal.type === 'data') renderModal();
+      toast('当前浏览器不支持自动写文件，请使用“下载 .env 数据文件”。', 'warn', 3800);
+      return;
+    }
+    let handle;
+    try {
+      handle = await window.showSaveFilePicker({
+        suggestedName: DATA_FILE_NAME,
+        types: [{ description: '人物星图本地数据文件 (*.env)', accept: { 'text/plain': ['.env'] } }],
+      });
+    } catch (err) {
+      if (err && err.name !== 'AbortError') toast('未能打开文件选择器；请改用“下载 .env 数据文件”。', 'warn', 3600);
+      return;
+    }
+    const f = state.dataFile;
+    f.handle = handle;
+    f.name = handle.name || DATA_FILE_NAME;
+    f.status = 'ready';
+    f.lastSyncAt = 0;
+    f.warned = false;
+    try { await dataFileIdbPut(handle); } catch (err) { /* 句柄无法持久化时，本次会话仍可自动同步 */ }
+    const ok = await syncDataFile(false);
+    if (state.modal && state.modal.type === 'data') renderModal();
+    if (ok) toast(`已生成并绑定 ${f.name}，之后的数据修改会自动同步到本地文件。`, 'success', 3800);
+  }
+
+  async function reconnectDataFile() {
+    const f = state.dataFile;
+    if (!f.handle) {
+      await bindDataFile();
+      return;
+    }
+    if (f.busy) return;
+    const granted = await dataFilePermission(f.handle, true);
+    if (!granted) {
+      f.status = 'needs-permission';
+      toast('没有获得写入权限，请重试或重新绑定文件。', 'warn', 3400);
+      if (state.modal && state.modal.type === 'data') renderModal();
+      return;
+    }
+    let fileData = null;
+    let invalidFile = false;
+    try {
+      const file = await f.handle.getFile();
+      const text = await file.text();
+      if (text.trim()) {
+        try { fileData = parseEnvFile(text); } catch (err) { invalidFile = true; }
+      }
+    } catch (err) {
+      f.status = 'error';
+      toast('无法读取这个 .env 文件，它可能已被移动或删除。', 'warn', 3800);
+      if (state.modal && state.modal.type === 'data') renderModal();
+      return;
+    }
+    f.status = 'ready';
+    const fileNewer = fileData && Number(fileData.meta && fileData.meta.updatedAt || 0) > Number(state.data.meta && state.data.meta.updatedAt || 0);
+    if (fileNewer) {
+      state.data = fileData;
+      state.selectedPersonId = null;
+      state.selectedContextId = null;
+      state.linking = null;
+      state.activeId = 'all';
+      state.zoom = { scale: 1, tx: 0, ty: 0 };
+      state.demoBannerVisible = !!state.data.meta.demo && !getOnboarded();
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.data)); } catch (err) { /* ignore */ }
+      await syncDataFile(false);
+      closeModal();
+      renderAll({ animate: true });
+      toast('已载入 .env 中较新的数据，并恢复了自动保存。', 'success', 3800);
+      return;
+    }
+    const ok = await syncDataFile(true);
+    if (invalidFile) toast('原 .env 内容无法识别，已用当前浏览器数据重写。', 'warn', 3800);
+    if (ok && state.modal && state.modal.type === 'data') renderModal();
+  }
+
+  async function unbindDataFile() {
+    if (state.mode !== 'edit') return;
+    if (dataFileSyncTimer) { clearTimeout(dataFileSyncTimer); dataFileSyncTimer = null; }
+    const f = state.dataFile;
+    f.handle = null;
+    f.name = '';
+    f.status = 'none';
+    f.busy = false;
+    f.lastSyncAt = 0;
+    f.warned = false;
+    try { await dataFileIdbDelete(); } catch (err) { /* ignore */ }
+    if (state.modal && state.modal.type === 'data') renderModal();
+    toast('已断开自动保存；.env 文件本身不会被删除。', 'info', 3200);
+  }
+
+  async function restoreDataFile() {
+    const f = state.dataFile;
+    f.supported = dataFileSupported();
+    if (!f.supported) {
+      f.status = 'unsupported';
+      return null;
+    }
+    let handle = null;
+    try { handle = await dataFileIdbGet(); } catch (err) { return null; }
+    if (!handle) return null;
+    f.handle = handle;
+    f.name = handle.name || DATA_FILE_NAME;
+    let permission = 'prompt';
+    try {
+      permission = typeof handle.queryPermission === 'function'
+        ? await handle.queryPermission({ mode: 'readwrite' })
+        : 'granted';
+    } catch (err) {
+      permission = 'denied';
+    }
+    if (permission !== 'granted') {
+      f.status = permission === 'denied' ? 'error' : 'needs-permission';
+      return null;
+    }
+    try {
+      const file = await handle.getFile();
+      const text = await file.text();
+      f.status = 'ready';
+      if (!text.trim()) return null;
+      return parseEnvFile(text);
+    } catch (err) {
+      f.status = 'error';
+      return null;
+    }
   }
 
   /* =========================================================
@@ -3990,6 +4318,9 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
   function parseImportText(text) {
     const trimmed = String(text ?? '').replace(/^\uFEFF/, '').trim();
     if (!trimmed) throw new Error('导入内容为空。');
+    if (/^STAR_MAP_(?:FORMAT|DATA)=/m.test(trimmed)) {
+      return { kind: 'data', data: parseEnvFile(trimmed), warnings: [] };
+    }
     if (trimmed[0] === '{' || trimmed[0] === '[') {
       let parsed;
       try {
@@ -4260,8 +4591,8 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
     if (!file) return;
     if (!state.modal || state.modal.type !== 'data') return;
     const ext = String(file.name || '').toLowerCase().split('.').pop();
-    if (!['json', 'csv', 'tsv', 'txt'].includes(ext)) {
-      state.modal.error = '仅支持 .json、.csv、.tsv 或 .txt 文件。';
+    if (!['json', 'csv', 'tsv', 'txt', 'env'].includes(ext)) {
+      state.modal.error = '仅支持 .json、.csv、.tsv、.txt 或 .env 文件。';
       renderModal();
       return;
     }
@@ -4355,33 +4686,78 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
     });
   }
 
+  function dataFileStatusInfo() {
+    const f = state.dataFile;
+    if (!f.supported) {
+      return { tone: 'warn', text: '当前浏览器不支持自动写入本地文件。仍可下载 .env 数据文件，并通过导入恢复。' };
+    }
+    if (!f.handle) {
+      return { tone: '', text: '尚未绑定 .env 文件。点击“生成并自动同步 .env”，选择保存位置后即可自动写入。' };
+    }
+    if (f.status === 'needs-permission') {
+      return { tone: 'warn', text: `已绑定 ${f.name || DATA_FILE_NAME}，但浏览器需要重新允许写入才能继续同步。` };
+    }
+    if (f.status === 'error') {
+      return { tone: 'warn', text: `无法读写 ${f.name || DATA_FILE_NAME}，文件可能已被移动或删除。可以重新授权，或断开后重新绑定。` };
+    }
+    if (f.busy) {
+      return { tone: '', text: `正在同步到 ${f.name || DATA_FILE_NAME}…` };
+    }
+    const when = f.lastSyncAt
+      ? `，最近同步 ${new Date(f.lastSyncAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}`
+      : '';
+    return { tone: 'ok', text: `已绑定 ${f.name || DATA_FILE_NAME}${when}。之后的数据修改会自动写入。` };
+  }
+
   function renderDataModal() {
     const m = state.modal;
     if (m.stage === 'preview') return renderImportPreviewModal();
     const edit = state.mode === 'edit';
-    const viewNote = edit ? '' : `<div class="view-only-note">${icon('i-eye')}<span>当前为查看模式（只读）。仍然可以导出 JSON / CSV 和生成 PDF；导入、载入示例和清空数据需要切换到编辑模式。</span></div>`;
+    const viewNote = edit ? '' : `<div class="view-only-note">${icon('i-eye')}<span>当前为查看模式（只读）。仍然可以导出 JSON / CSV / .env 和生成 PDF；导入、载入示例和清空数据需要切换到编辑模式。</span></div>`;
     const exportSection = `<section class="data-section">` +
       `<h3>导出与备份</h3>` +
-      `<p>JSON 是完整备份，包含所有人物、星座与显式关系；CSV 便于在表格软件里查看和批量编辑。</p>` +
+      `<p>JSON 是完整备份，包含所有人物、星座与显式关系；.env 是本应用的本地数据文件（已被 Git 忽略）；CSV 便于在表格软件里查看和批量编辑。</p>` +
       `<div class="data-actions">` +
       `<button class="btn btn-primary" type="button" data-action="export-all-json">${icon('i-download')}导出全部 JSON</button>` +
       `<button class="btn btn-soft" type="button" data-action="export-all-csv">${icon('i-download')}导出全部 CSV</button>` +
+      `<button class="btn btn-soft" type="button" data-action="download-env">${icon('i-download')}下载 .env 数据文件</button>` +
       `<button class="btn btn-soft" type="button" data-action="download-template">${icon('i-download')}下载 CSV 模板</button>` +
       `</div>` +
-      `<p class="data-note">${icon('i-lock')}<span>数据只保存在当前浏览器的本地存储中，不会上传到服务器。换浏览器、清理缓存或换设备前请先导出备份。</span></p>` +
+      `<p class="data-note">${icon('i-lock')}<span>数据保存在当前浏览器和（如已绑定的）本地 .env 文件中，不会上传到服务器。换浏览器、清理缓存或换设备前请先导出备份。</span></p>` +
+      `</section>`;
+    const dataFile = state.dataFile;
+    const statusInfo = dataFileStatusInfo();
+    let fileActions = '';
+    if (dataFile.supported) {
+      if (!dataFile.handle) {
+        fileActions += `<button class="btn btn-primary" type="button" data-action="bind-data-file">${icon('i-link')}生成并自动同步 .env</button>`;
+      } else if (dataFile.status === 'ready') {
+        fileActions += `<button class="btn btn-soft" type="button" data-action="sync-data-file">${icon('i-check')}立即同步</button>` +
+          `<button class="btn btn-soft" type="button" data-action="unbind-data-file">${icon('i-x')}断开</button>`;
+      } else {
+        fileActions += `<button class="btn btn-primary" type="button" data-action="reconnect-data-file">${icon('i-link')}重新授权并同步</button>` +
+          `<button class="btn btn-soft" type="button" data-action="unbind-data-file">${icon('i-x')}断开</button>`;
+      }
+    }
+    const dataFileSection = !edit ? '' : `<section class="data-section">` +
+      `<h3>本地 .env 数据文件</h3>` +
+      `<p>可以把全部人物资料保存为一个独立的 <code>star-map.env</code> 文件，便于备份和迁移。<code>*.env</code> 已被项目 <code>.gitignore</code> 忽略，不会被 Git / GitHub 上传。</p>` +
+      (fileActions ? `<div class="data-actions">${fileActions}</div>` : '') +
+      `<p class="data-file-status${statusInfo.tone ? ` is-${statusInfo.tone}` : ''}">${icon(statusInfo.tone === 'ok' ? 'i-check' : statusInfo.tone === 'warn' ? 'i-lock' : 'i-data')}<span>${esc(statusInfo.text)}</span></p>` +
+      `<p class="data-note">${icon('i-lock')}<span>自动同步只在本地浏览器与所选文件之间进行，不上传网络。首次需要选择保存位置；之后每次修改会自动写入。若浏览器不支持，下载 .env 后用下方导入恢复。</span></p>` +
       `</section>`;
     const importSection = !edit ? '' : `<section class="data-section">` +
       `<h3>导入人物与星座</h3>` +
-      `<p>支持一次导入很多人。可以导入完整 JSON 备份、单人物 JSON、人物对象数组，或带表头的 CSV / TSV。</p>` +
+      `<p>支持一次导入很多人。可以导入完整 JSON 备份、单人物 JSON、人物对象数组、带表头的 CSV / TSV，或本应用的 .env 数据文件。</p>` +
       `<div class="import-mode">` +
       `<label class="radio-option"><input type="radio" name="importMode" value="merge" ${m.mode !== 'replace' ? 'checked' : ''}><span><b>合并到当前数据</b><small>按编号匹配人物、按名称匹配星座，保留现有内容。</small></span></label>` +
       `<label class="radio-option"><input type="radio" name="importMode" value="replace" ${m.mode === 'replace' ? 'checked' : ''}><span><b>清空并替换</b><small>导入前会清空现有全部数据，请先导出备份。</small></span></label>` +
       `</div>` +
       `<div class="or-line">选择或拖入文件</div>` +
-      `<button class="file-drop" type="button" data-action="choose-import-file">${icon('i-upload')}<span><b>选择 JSON / CSV / TSV 文件</b><small>也可以把文件拖到这里</small></span></button>` +
-      `<input id="dataFileInput" type="file" accept=".json,.csv,.tsv,.txt,application/json,text/csv,text/tab-separated-values,text/plain" hidden>` +
+      `<button class="file-drop" type="button" data-action="choose-import-file">${icon('i-upload')}<span><b>选择 JSON / CSV / TSV / .env 文件</b><small>也可以把文件拖到这里</small></span></button>` +
+      `<input id="dataFileInput" type="file" accept=".json,.csv,.tsv,.txt,.env,application/json,text/csv,text/tab-separated-values,text/plain" hidden>` +
       `<div class="or-line">或者粘贴内容</div>` +
-      `<textarea id="dataPaste" class="paste-area" spellcheck="false" placeholder="在这里粘贴 JSON 或 CSV 文本…" aria-label="粘贴导入内容">${esc(m.paste || '')}</textarea>` +
+      `<textarea id="dataPaste" class="paste-area" spellcheck="false" placeholder="在这里粘贴 JSON、CSV 或 .env 文本…" aria-label="粘贴导入内容">${esc(m.paste || '')}</textarea>` +
       `<div class="data-actions">` +
       `<button class="btn btn-soft" type="button" data-action="parse-paste">${icon('i-upload')}解析粘贴内容</button>` +
       `<button class="btn btn-soft" type="button" data-action="download-template">${icon('i-download')}下载 CSV 模板</button>` +
@@ -4397,11 +4773,11 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
       `<button class="btn btn-danger" type="button" data-action="clear-all">${icon('i-trash')}清空全部数据</button>` +
       `</div>` +
       `</section>`;
-    const body = `<div class="data-body">${viewNote}${exportSection}${importSection}${dangerSection}</div>`;
+    const body = `<div class="data-body">${viewNote}${exportSection}${dataFileSection}${importSection}${dangerSection}</div>`;
     return modalChrome({
       eyebrow: 'DATA',
       title: '数据',
-      subtitle: '导入、导出与本地数据管理。所有数据只保存在当前浏览器。',
+      subtitle: '导入、导出、本地数据文件与备份。数据只保存在你的浏览器和本地文件中。',
       body,
       foot: `<button class="btn" type="button" data-action="close-modal">关闭</button>`,
       size: 'modal-lg',
@@ -5782,6 +6158,21 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
       case 'download-template':
         downloadTemplateCsv();
         break;
+      case 'download-env':
+        downloadEnvFile();
+        break;
+      case 'bind-data-file':
+        if (ensureEdit()) bindDataFile();
+        break;
+      case 'reconnect-data-file':
+        if (ensureEdit()) reconnectDataFile();
+        break;
+      case 'sync-data-file':
+        if (ensureEdit()) syncDataFile(true);
+        break;
+      case 'unbind-data-file':
+        if (ensureEdit()) unbindDataFile();
+        break;
       case 'pdf-select-all':
         setAllPdfOptions(true);
         break;
@@ -6196,9 +6587,24 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
     });
   }
 
-  function init() {
+  async function init() {
     const stored = readStoredData();
-    if (stored) {
+    let fileData = null;
+    try {
+      fileData = await restoreDataFile();
+    } catch (err) {
+      fileData = null;
+    }
+    const storedIsDemo = !!(stored && stored.meta && stored.meta.demo);
+    const fileIsReal = !!(fileData && fileData.meta && !fileData.meta.demo);
+    const fileNewer = !!(fileData && (!stored
+      || (storedIsDemo && fileIsReal)
+      || Number(fileData.meta && fileData.meta.updatedAt || 0) > Number(stored.meta && stored.meta.updatedAt || 0)));
+    if (fileData && fileNewer) {
+      state.data = fileData;
+      state.demoBannerVisible = !!(state.data.meta && state.data.meta.demo && !getOnboarded());
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.data)); } catch (err) { /* ignore */ }
+    } else if (stored) {
       state.data = stored;
       state.demoBannerVisible = !!state.data.meta.demo && !getOnboarded();
     } else {
@@ -6208,6 +6614,7 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
     }
     bindEvents();
     renderAll({ animate: true });
+    if (state.dataFile.handle && state.dataFile.status === 'ready' && !(fileData && fileNewer)) scheduleDataFileSync();
   }
 
   window.__starMap = {
@@ -6231,6 +6638,10 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
     buildAllCsv,
     handleAction,
     toast,
+    envFileText,
+    parseEnvFile,
+    downloadEnvFile,
+    persistData,
   };
 
   init();
