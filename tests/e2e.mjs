@@ -800,7 +800,133 @@ async function run() {
     await sleep(500);
   });
 
-  /* ---------- 12. 刷新持久化 ---------- */
+  /* ---------- 12. PDF 选项与直接下载 ---------- */
+  await step('PDF 选项、全选与直接下载', async () => {
+    await evaluate(`window.__starMap.goToView('all')`);
+    const before = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      window.__pdfPrintCalls = 0;
+      window.print = () => { window.__pdfPrintCalls += 1; };
+      window.__pdfDlBefore = window.__downloads.length;
+      return {
+        data: JSON.stringify(s.data),
+        stored: localStorage.getItem(${JSON.stringify(STORAGE_KEY)}),
+        people: s.data.people.length,
+        groups: s.data.constellations.length,
+      };
+    })()`);
+    const modal = await evaluate(`(() => {
+      __t.click('#btnPdf');
+      const form = document.querySelector('#pdfForm');
+      if (!form) return { error: 'PDF 选项弹窗未打开' };
+      const allGroups = __t.qa('input[name="pdfGroups"]', form);
+      const allPeople = __t.qa('input[name="pdfPeople"]', form);
+      const inputs = __t.qa('input[name="pdfGroups"], input[name="pdfPeople"]', form);
+      const allChecked = inputs.every(i => i.checked);
+      const hasDownload = !!document.querySelector('#modalRoot button[type="submit"][form="pdfForm"]');
+      const hasPrint = !!document.querySelector('#modalRoot [data-action="pdf-print"]');
+      __t.act('pdf-clear-all');
+      const afterClear = inputs.every(i => !i.checked);
+      const labelEmpty = document.querySelector('#modalRoot [data-pdf-summary]').classList.contains('is-empty');
+      __t.act('pdf-select-all');
+      const afterSelectAll = inputs.every(i => i.checked);
+      __t.act('pdf-clear-all');
+      const group = allGroups.find(i => i.closest('label').textContent.includes('301 宿舍'));
+      const person = allPeople.find(i => i.closest('label').textContent.includes('林知夏'));
+      if (!group || !person) return { error: 'PDF 选项缺少目标星座或人物' };
+      group.click();
+      person.click();
+      const graph = form.querySelector('input[name="pdfGraph"]');
+      if (graph.checked) graph.click();
+      const summary = document.querySelector('#modalRoot [data-pdf-summary]').textContent;
+      window.__pdfGraph = graph.checked;
+      return {
+        countGroups: allGroups.length,
+        countPeople: allPeople.length,
+        allChecked,
+        afterClear,
+        afterSelectAll,
+        labelEmpty,
+        hasDownload,
+        hasPrint,
+        summary,
+      };
+    })()`);
+    assert(!modal.error, modal.error || '');
+    assert(modal.countGroups >= 5 && modal.countPeople >= 13, 'PDF 选项应列出全部星座和人物');
+    assert(modal.allChecked, 'PDF 选项默认应全选');
+    assert(modal.hasDownload && modal.hasPrint, 'PDF 弹窗应提供直接下载与系统打印');
+    assert(modal.afterClear && modal.labelEmpty, '清空后选项应全部取消并显示空摘要');
+    assert(modal.afterSelectAll, '一键全选应重新勾选所有星座和人物');
+    assert(modal.summary.includes('1 个星座') && modal.summary.includes('1 位人物') && modal.summary.includes('已关闭'), '摘要应反映当前选择');
+    const pdfModalMetrics = await evaluate(`(() => {
+      const m = document.querySelector('#modalRoot .modal');
+      const b = m.querySelector('.modal-body');
+      const f = m.querySelector('.modal-foot');
+      const rect = (el) => el ? { top: Math.round(el.getBoundingClientRect().top), bottom: Math.round(el.getBoundingClientRect().bottom), height: Math.round(el.getBoundingClientRect().height), scrollHeight: el.scrollHeight } : null;
+      return { innerHeight, className: m.className, modal: rect(m), body: rect(b), foot: rect(f), maxHeight: getComputedStyle(m).maxHeight, bodyOverflow: getComputedStyle(b).overflowY };
+    })()`);
+    assert(pdfModalMetrics.className.includes('pdf-modal') && pdfModalMetrics.modal.bottom <= pdfModalMetrics.innerHeight, 'PDF 选项弹窗应完整位于视口内');
+    await sleep(100);
+    await evaluate(`document.querySelectorAll('#toastRoot .toast').forEach((el) => el.remove())`);
+    await screenshot('12-pdf-options.png');
+    const submitted = await evaluate(`(() => {
+      const form = document.querySelector('#pdfForm');
+      form.requestSubmit();
+      return { modalClosed: !document.querySelector('#modalRoot .modal') };
+    })()`);
+    assert(submitted.modalClosed, '提交后 PDF 选项弹窗应关闭');
+
+    const download = await waitFor(async () => evaluate(`(() => {
+      const d = window.__downloads.slice(window.__pdfDlBefore).reverse().find(x => /\\.pdf$/i.test(x.name));
+      return d ? { name: d.name } : null;
+    })()`), '直接下载 PDF', 90000);
+    const pdfInfo = await evaluate(`(async () => {
+      const d = window.__downloads.slice(window.__pdfDlBefore).reverse().find(x => /\\.pdf$/i.test(x.name));
+      const buf = new Uint8Array(await (await fetch(d.href)).arrayBuffer());
+      let binary = '';
+      for (let i = 0; i < buf.length; i += 1) binary += String.fromCharCode(buf[i]);
+      const latin = new TextDecoder('latin1').decode(buf);
+      return {
+        name: d.name,
+        size: buf.length,
+        head: new TextDecoder().decode(buf.slice(0, 8)),
+        images: (latin.match(/\\/Subtype \\/Image/g) || []).length,
+        pages: (latin.match(/\\/Type \\/Page\\b/g) || []).length,
+        bytesBase64: btoa(binary),
+      };
+    })()`);
+    assert(download.name.includes('301 宿舍'), '直接下载文件名应包含所选星座名');
+    assert(pdfInfo.head === '%PDF-1.4', '直接下载应以 PDF-1.4 文件头开始');
+    assert(pdfInfo.size > 10000, '直接下载的 PDF 应非空');
+    assert(pdfInfo.images >= 2 && pdfInfo.pages === pdfInfo.images, '直接下载的 PDF 页数应与图像页一致');
+    const directPdf = path.join(OUT, 'star-map-direct.pdf');
+    fs.writeFileSync(directPdf, Buffer.from(pdfInfo.bytesBase64, 'base64'));
+    results.artifacts.directPdf = directPdf;
+
+    const after = await evaluate(`(() => {
+      const s = window.__starMap.state;
+      return {
+        data: JSON.stringify(s.data),
+        stored: localStorage.getItem(${JSON.stringify(STORAGE_KEY)}),
+        printCalls: window.__pdfPrintCalls,
+        progressGone: !document.querySelector('#pdfProgress'),
+        graph: window.__pdfGraph,
+      };
+    })()`);
+    assert(after.data === before.data, 'PDF 导出不应修改人物、星座或关系数据');
+    assert(after.stored === before.stored, 'PDF 导出不应改写 localStorage');
+    assert(after.printCalls === 0, '直接下载不应打开系统打印窗口');
+    assert(after.progressGone && after.graph === false, '直接下载结束后应清理进度遮罩并保留关系图关闭选项');
+    stateDump.pdfOptions = {
+      ...modal,
+      download: { name: pdfInfo.name, size: pdfInfo.size, images: pdfInfo.images },
+      dataUnchanged: true,
+    };
+    log(`PDF 选项：已选 1 星座 + 1 人物、关系图关闭；直接下载 ${pdfInfo.images} 页，${pdfInfo.size} bytes；数据未变`);
+  });
+
+  /* ---------- 13. 刷新持久化 ---------- */
   await step('刷新后 localStorage 持久化', async () => {
     const before = await evaluate(`(() => { const s = window.__starMap.state; return { people: s.data.people.length, constellations: s.data.constellations.length, relations: s.data.relations.length, p779: !!s.data.people.find(x => x.code === 'P779'), p778: !!s.data.people.find(x => x.code === 'P778'), banner: document.querySelector('#demoBanner').hidden, metaDemo: s.data.meta.demo }; })()`);
     await send('Page.reload', { ignoreCache: true });
@@ -818,7 +944,7 @@ async function run() {
     await screenshot('08-reloaded.png');
   });
 
-  /* ---------- 13. file:// 直接打开 ---------- */
+  /* ---------- 14. file:// 直接打开 ---------- */
   await step('file:// 离线打开', async () => {
     const fileUrl = pathToFileURL(path.join(ROOT, 'index.html')).href;
     await send('Page.navigate', { url: fileUrl });

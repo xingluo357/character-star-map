@@ -1745,6 +1745,7 @@
       case 'person': html = renderPersonModal(); break;
       case 'relation': html = renderRelationModal(); break;
       case 'data': html = renderDataModal(); break;
+      case 'pdf': html = renderPdfModal(); break;
       default: html = '';
     }
     root.innerHTML = html;
@@ -2779,24 +2780,240 @@
   /* =========================================================
      PDF / 打印
      ========================================================= */
+  let pdfBusy = false;
+
+  function pdfOptionSummaryText(groupCount, personCount, graph) {
+    return `已选 ${groupCount} 个星座 · ${personCount} 位人物 · 关系图${graph ? '已开启' : '已关闭'}`;
+  }
+
+  function openPdfModal() {
+    if (pdfBusy) {
+      toast('PDF 正在生成中，请等下载完成后再试。', 'info', 2400);
+      return;
+    }
+    if (state.modal) return;
+    const groups = getGroupViews();
+    const groupIds = new Set();
+    const personIds = new Set();
+    if (state.activeId === 'all') {
+      for (const group of groups) groupIds.add(group.id);
+      for (const person of state.data.people) personIds.add(person.id);
+    } else {
+      const group = groups.find((item) => item.id === state.activeId);
+      if (group) {
+        groupIds.add(group.id);
+        for (const membership of group.members) personIds.add(membership.personId);
+      }
+    }
+    if (!groups.length && !state.data.people.length) {
+      toast('还没有可以导出的人物或星座。', 'warn');
+      return;
+    }
+    openModal({
+      type: 'pdf',
+      groupIds: Array.from(groupIds),
+      peopleIds: Array.from(personIds),
+      graph: true,
+      error: '',
+    });
+  }
+
+  function readPdfFormOptions() {
+    const form = $('#pdfForm');
+    if (!form) return { groups: [], people: [], graph: true };
+    return {
+      groups: $$('input[name="pdfGroups"]:checked', form).map((input) => input.value),
+      people: $$('input[name="pdfPeople"]:checked', form).map((input) => input.value),
+      graph: !!(form.querySelector('input[name="pdfGraph"]') || {}).checked,
+    };
+  }
+
+  function updatePdfSummary() {
+    const form = $('#pdfForm');
+    if (!form) return;
+    const allGroups = $$('input[name="pdfGroups"]', form);
+    const allPeople = $$('input[name="pdfPeople"]', form);
+    const groupCount = allGroups.filter((input) => input.checked).length;
+    const personCount = allPeople.filter((input) => input.checked).length;
+    const graph = !!(form.querySelector('input[name="pdfGraph"]') || {}).checked;
+    const summary = $('#modalRoot [data-pdf-summary]');
+    if (summary) {
+      summary.textContent = pdfOptionSummaryText(groupCount, personCount, graph);
+      summary.classList.toggle('is-empty', groupCount + personCount === 0);
+    }
+    const groupLabel = $('#modalRoot [data-pdf-groups-count]');
+    if (groupLabel) groupLabel.textContent = `${groupCount} / ${allGroups.length} 个`;
+    const peopleLabel = $('#modalRoot [data-pdf-people-count]');
+    if (peopleLabel) peopleLabel.textContent = `${personCount} / ${allPeople.length} 位`;
+  }
+
+  function setAllPdfOptions(select) {
+    const form = $('#pdfForm');
+    if (!form) return;
+    $$('input[name="pdfGroups"], input[name="pdfPeople"]', form).forEach((input) => {
+      input.checked = select;
+    });
+    const graph = form.querySelector('input[name="pdfGraph"]');
+    if (select && graph) graph.checked = true;
+    const filter = form.querySelector('[data-pdf-person-filter]');
+    if (filter) filter.value = '';
+    $$('[data-pdf-person-row]', form).forEach((row) => { row.hidden = false; });
+    if (state.modal && state.modal.type === 'pdf') {
+      state.modal.groupIds = select ? getGroupViews().map((group) => group.id) : [];
+      state.modal.peopleIds = select ? state.data.people.map((person) => person.id) : [];
+      state.modal.graph = !!(graph && graph.checked);
+      state.modal.error = '';
+    }
+    modalError('');
+    updatePdfSummary();
+  }
+
+  function validatePdfOptions(options) {
+    if (!options.groups.length && !options.people.length) {
+      modalError('至少选择一个星座或一位人物，再生成 PDF。');
+      return false;
+    }
+    const payload = buildPdfHtml(options);
+    if (!payload.html) {
+      modalError('没有可导出的内容，请检查当前选择。');
+      return false;
+    }
+    return true;
+  }
+
+  async function savePdfForm() {
+    const options = readPdfFormOptions();
+    if (!validatePdfOptions(options)) return;
+    if (pdfBusy) {
+      modalError('PDF 正在生成中，请稍候…');
+      return;
+    }
+    closeModal();
+    await downloadPdf(options);
+  }
+
+  function savePdfPrint() {
+    const options = readPdfFormOptions();
+    if (!validatePdfOptions(options)) return;
+    if (pdfBusy) {
+      modalError('PDF 正在生成中，请稍候…');
+      return;
+    }
+    closeModal();
+    printPdf(options);
+  }
+
+  function renderPdfModal() {
+    const m = state.modal;
+    const groups = getGroupViews();
+    const groupSet = new Set(m.groupIds || []);
+    const peopleSet = new Set(m.peopleIds || []);
+    const selectedGroups = groups.filter((group) => groupSet.has(group.id)).length;
+    const selectedPeople = state.data.people.filter((person) => peopleSet.has(person.id)).length;
+    const graph = m.graph !== false;
+    const groupRows = groups.map((group) => {
+      const checked = groupSet.has(group.id);
+      return `<label class="pdf-pick-row" data-pdf-group-row>` +
+        `<input type="checkbox" name="pdfGroups" value="${esc(group.id)}" data-pdf-group ${checked ? 'checked' : ''}>` +
+        `<span class="pdf-pick-main"><span class="pdf-pick-orb" style="--c:${safeColor(group.color)}">${starGlyphSvg()}</span>` +
+        `<span class="pdf-pick-name">${esc(group.name)}</span></span>` +
+        `<span class="pdf-pick-meta">${group.members.length} 人${group.virtual ? ' · 散星' : ''}</span>` +
+        `</label>`;
+    }).join('');
+    const personRows = state.data.people.map((person) => {
+      const checked = peopleSet.has(person.id);
+      const search = `${person.name || ''} ${person.code || ''}`.toLowerCase();
+      const count = getMemberships(person.id).length;
+      return `<label class="pdf-pick-row" data-pdf-person-row data-search-text="${esc(search)}">` +
+        `<input type="checkbox" name="pdfPeople" value="${esc(person.id)}" data-pdf-person ${checked ? 'checked' : ''}>` +
+        `<span class="pdf-pick-main"><span class="pdf-pick-name">${esc(person.name || '未命名')}</span>` +
+        `<span class="pdf-pick-code">${esc(person.code || '—')}</span></span>` +
+        `<span class="pdf-pick-meta">${count} 个星座</span>` +
+        `</label>`;
+    }).join('');
+    const emptyGroups = `<div class="pdf-pick-empty">还没有星座。你仍然可以只导出人物档案。</div>`;
+    const emptyPeople = `<div class="pdf-pick-empty">还没有人物。你仍然可以只导出星座名册。</div>`;
+    const body = `<form id="pdfForm" class="pdf-form" data-form="pdf">` +
+      `<div class="modal-error" data-modal-error ${m.error ? '' : 'hidden'}>${esc(m.error || '')}</div>` +
+      `<p class="pdf-export-note">${icon('i-pdf')}<span>选择这次要收进 PDF 的星座和人物。星座会带出完整成员名册与关系；人物勾选只控制个人档案页。导出只读取数据，不会改动已保存的内容。</span></p>` +
+      `<div class="pdf-options">` +
+      `<section class="pdf-options-section">` +
+      `<div class="pdf-options-head"><div><h3>星座与关系图</h3><p>勾选要收录的星座；是否绘制星图由下面的开关单独控制。</p></div>` +
+      `<div class="pdf-option-actions">` +
+      `<button class="btn btn-ghost btn-sm" type="button" data-action="pdf-select-all">全选</button>` +
+      `<button class="btn btn-ghost btn-sm" type="button" data-action="pdf-clear-all">清空</button>` +
+      `</div></div>` +
+      `<label class="pdf-graph-toggle"><input type="checkbox" name="pdfGraph" ${graph ? 'checked' : ''}>` +
+      `<span><b>包含关系星图</b><small>开启时加入总览和每个星座的星图页；关闭后只保留名册、关系文字与人物档案。</small></span></label>` +
+      `<div class="pdf-pick-list" data-pdf-groups>${groupRows || emptyGroups}</div>` +
+      `</section>` +
+      `<section class="pdf-options-section">` +
+      `<div class="pdf-options-head"><div><h3>人物档案</h3><p>选择要为哪些人物生成个人档案页。</p></div>` +
+      `<span class="pdf-count" data-pdf-people-count>${selectedPeople} / ${state.data.people.length} 位</span></div>` +
+      `<input class="field-input" type="search" data-pdf-person-filter placeholder="筛选姓名或编号…" aria-label="筛选要导出的人物" autocomplete="off">` +
+      `<div class="pdf-pick-list" data-pdf-people>${personRows || emptyPeople}</div>` +
+      `</section>` +
+      `</div>` +
+      `<p class="pdf-save-hint">${icon('i-download')}<span>点击“下载 PDF”会直接保存到本地；也可以选择“系统打印”，在打印窗口里选择“另存为 PDF”。导出只读取数据，不会改动已保存的内容。</span></p>` +
+      `</form>`;
+    const foot = `<div class="foot-left pdf-export-summary" data-pdf-summary>${esc(pdfOptionSummaryText(selectedGroups, selectedPeople, graph))}</div>` +
+      `<button class="btn" type="button" data-action="close-modal">取消</button>` +
+      `<button class="btn btn-soft" type="button" data-action="pdf-print">${icon('i-pdf')}系统打印</button>` +
+      `<button class="btn btn-primary" type="submit" form="pdfForm">${icon('i-download')}下载 PDF</button>`;
+    return modalChrome({
+      eyebrow: 'EXPORT PDF',
+      title: '导出 PDF',
+      subtitle: '选择要收进 PDF 的星座和人物；导出不会修改你的资料。',
+      body,
+      foot,
+      size: 'modal-lg pdf-modal',
+    });
+  }
+
   function pdfSafeName(person) {
     return person ? (person.name || '未命名') : '未知人物';
   }
-  function pdfScopeData() {
-    const all = state.activeId === 'all';
+  function pdfScopeData(options) {
+    const explicit = options && typeof options === 'object';
+    const allGroups = getGroupViews();
     let groups;
     let people;
-    if (all) {
-      groups = getGroupViews();
-      people = state.data.people.slice();
+    let all;
+    if (explicit) {
+      const groupIds = new Set(Array.isArray(options.groups) ? options.groups : []);
+      const personIds = new Set(Array.isArray(options.people) ? options.people : []);
+      groups = allGroups.filter((g) => groupIds.has(g.id));
+      people = state.data.people.filter((p) => personIds.has(p.id));
+      all = groups.length === allGroups.length &&
+        allGroups.every((g) => groupIds.has(g.id)) &&
+        people.length === state.data.people.length;
     } else {
-      const group = getGroupView(state.activeId);
-      groups = group ? [group] : [];
-      const ids = new Set(groups.flatMap((g) => g.members.map((m) => m.personId)));
-      people = state.data.people.filter((p) => ids.has(p.id));
+      all = state.activeId === 'all';
+      if (all) {
+        groups = allGroups;
+        people = state.data.people.slice();
+      } else {
+        const group = getGroupView(state.activeId);
+        groups = group ? [group] : [];
+        const ids = new Set(groups.flatMap((g) => g.members.map((m) => m.personId)));
+        people = state.data.people.filter((p) => ids.has(p.id));
+      }
     }
-    const title = all ? '全部星图' : (groups[0] ? groups[0].name : '人物星图');
-    return { all, groups, people, title };
+    const singleGroup = groups.length === 1 ? groups[0] : null;
+    let title = '自定义星图';
+    if (all) title = '全部星图';
+    else if (!groups.length) title = '人物档案';
+    else if (singleGroup) title = singleGroup.name;
+    const graph = explicit ? options.graph !== false : true;
+    return {
+      all,
+      groups,
+      people,
+      title,
+      graph,
+      includeOverview: graph && (all || groups.length > 1),
+      singleGroupId: all ? null : (singleGroup ? singleGroup.id : null),
+    };
   }
   function pdfChunk(list, size) {
     const out = [];
@@ -2838,10 +3055,23 @@
     const more = scope.groups.length > 7 ? `<span class="scope-chip">+${scope.groups.length - 7}</span>` : '';
     const title = scope.title;
     const titleSize = title.length > 12 ? 28 : (title.length > 8 ? 32 : 38);
-    const kicker = scope.all ? 'COMPLETE STAR ATLAS' : 'CONSTELLATION FILE';
+    const kicker = scope.all
+      ? 'COMPLETE STAR ATLAS'
+      : scope.groups.length > 1
+        ? 'CUSTOM STAR ATLAS'
+        : scope.groups.length === 1
+          ? 'CONSTELLATION FILE'
+          : 'PERSON FILES';
     const intro = scope.all
       ? `把散落在不同关系里的同一个人，连成一张可以翻阅的星图。本册收录 ${scope.people.length} 位人物的档案与 ${scope.groups.length} 个星座的关系全貌。`
-      : `这是「${title}」的星座档案。星图里的每一颗星都是一位真实存在的人，每一条线都是一段被记住的关系。`;
+      : scope.groups.length > 1
+        ? `这是从星图中选出的一个片段：${scope.groups.length} 个星座的关系与 ${scope.people.length} 位人物的档案。`
+        : scope.groups.length === 1
+          ? `这是「${title}」的星座档案。星图里的每一颗星都是一位真实存在的人，每一条线都是一段被记住的关系。`
+          : `本册收录 ${scope.people.length} 位人物的档案，按你的选择整理成册。`;
+    const scopeBlock = scope.groups.length
+      ? `<div class="pdf-cover-scope"><small>星座范围</small><div class="scope-chips">${chips}${more}</div></div>`
+      : '';
     return `<section class="pdf-page pdf-cover">` +
       pdfCoverStarsSvg() +
       `<div class="pdf-cover-top">` +
@@ -2859,7 +3089,7 @@
       `<div class="pdf-cover-stat"><b>${realGroupCount}</b><span>星座</span></div>` +
       `<div class="pdf-cover-stat"><b>${relationCount}</b><span>星座内关系对</span></div>` +
       `</div>` +
-      `<div class="pdf-cover-scope"><small>星座范围</small><div class="scope-chips">${chips}${more}</div></div>` +
+      scopeBlock +
       `</div>` +
       `</section>`;
   }
@@ -2942,7 +3172,7 @@
       return { className: 'pdf-overview-page', html: head + pdfMapSvgHtml(chunk, true, scope.title) };
     });
   }
-  function pdfConstellationPagesHtml(group, scope) {
+  function pdfConstellationPagesHtml(group, scope, includeMap = true) {
     const typeName = group.virtual ? '散星' : typeInfo(group.type).name;
     const memberChunks = pdfChunk(group.members, 10);
     const relations = group.virtual ? [] : explicitRelationsForGroup(group.id);
@@ -2956,10 +3186,13 @@
       meta: group.description || (group.virtual ? '尚未加入任何星座的人物' : '星座内情境关系会自动生成，显式标注会覆盖默认关系。'),
       right: pageRight,
     });
-    const pages = [{
-      className: 'pdf-map-page',
-      html: mapHead + pdfMapSvgHtml([group], false, group.name),
-    }];
+    const pages = [];
+    if (includeMap) {
+      pages.push({
+        className: 'pdf-map-page',
+        html: mapHead + pdfMapSvgHtml([group], false, group.name),
+      });
+    }
     const pairCount = group.virtual ? 0 : groupPairCount(group.members.length);
     const contextText = group.virtual
       ? '散星尚未加入任何星座，因此没有自动生成的星座内关系。'
@@ -3015,7 +3248,7 @@
   }
   function pdfPersonPageHtml(person, scope) {
     const memberships = getMemberships(person.id);
-    const preferredGroup = scope.all ? null : (scope.groups[0] ? scope.groups[0].id : null);
+    const preferredGroup = scope.singleGroupId || null;
     const color = personColor(person.id, preferredGroup);
     const age = ageOf(person.birthDate);
     const birth = person.birthDate ? `${birthDateText(person.birthDate)}${age !== null ? `（${age} 岁）` : ''}` : '未填写';
@@ -3067,18 +3300,18 @@
       `</div>`;
     return head + body;
   }
-  function buildPdfHtml() {
-    const scope = pdfScopeData();
+  function buildPdfHtml(options) {
+    const scope = pdfScopeData(options);
     if (!scope.people.length && !scope.groups.length) {
       return { title: '人物星图', html: '', pageCount: 0, scopeLabel: '全部星图' };
     }
     const pages = [];
     pages.push({ cover: true, html: pdfCoverPageHtml(scope) });
-    if (scope.all) {
+    if (scope.includeOverview) {
       for (const page of pdfOverviewPagesHtml(scope)) pages.push(page);
     }
     for (const group of scope.groups) {
-      for (const page of pdfConstellationPagesHtml(group, scope)) pages.push(page);
+      for (const page of pdfConstellationPagesHtml(group, scope, scope.graph)) pages.push(page);
     }
     for (const person of scope.people) pages.push({ html: pdfPersonPageHtml(person, scope) });
     const total = pages.length;
@@ -3093,8 +3326,8 @@
       scopeLabel: scope.title,
     };
   }
-  function printPdf() {
-    const payload = buildPdfHtml();
+  function printPdf(options) {
+    const payload = buildPdfHtml(options);
     if (!payload.html) {
       toast('当前没有可以生成 PDF 的人物或星座。', 'warn');
       return null;
@@ -3113,6 +3346,232 @@
     window.print();
     setTimeout(restoreTitle, 400);
     return payload;
+  }
+
+  function pdfDataUrlBytes(dataUrl) {
+    const comma = String(dataUrl || '').indexOf(',');
+    if (comma < 0) throw new Error('PDF 图像数据无效。');
+    const binary = atob(String(dataUrl).slice(comma + 1));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  function pdfJpegInfo(bytes) {
+    if (!bytes || bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+    let i = 2;
+    while (i + 3 < bytes.length) {
+      if (bytes[i] !== 0xff) { i += 1; continue; }
+      while (i < bytes.length && bytes[i] === 0xff) i += 1;
+      if (i >= bytes.length) break;
+      const marker = bytes[i];
+      i += 1;
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (i + 1 >= bytes.length) break;
+      const segmentLength = (bytes[i] << 8) | bytes[i + 1];
+      if (segmentLength < 2) break;
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        if (i + 7 >= bytes.length) break;
+        return {
+          height: (bytes[i + 3] << 8) | bytes[i + 4],
+          width: (bytes[i + 5] << 8) | bytes[i + 6],
+          components: bytes[i + 7],
+        };
+      }
+      i += segmentLength;
+    }
+    return null;
+  }
+
+  function buildImagePdfBytes(pageImages) {
+    const ptPerMm = 72 / 25.4;
+    const pageW = 297 * ptPerMm;
+    const pageH = 210 * ptPerMm;
+    const marginX = 11;
+    const marginTop = 10;
+    const contentW = 275;
+    const contentH = 190;
+    const encoder = new TextEncoder();
+    const chunks = [];
+    let length = 0;
+    const pushText = (text) => {
+      const bytes = encoder.encode(text);
+      chunks.push(bytes);
+      length += bytes.length;
+    };
+    const pushBytes = (bytes) => {
+      chunks.push(bytes);
+      length += bytes.length;
+    };
+    const offsets = [];
+    pushBytes(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+    const objectCount = 2 + pageImages.length * 3;
+    offsets[1] = length;
+    pushText('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+    const kids = pageImages.map((image, index) => `${3 + index * 3} 0 R`).join(' ');
+    offsets[2] = length;
+    pushText(`2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pageImages.length} >>\nendobj\n`);
+    pageImages.forEach((image, index) => {
+      const pageObj = 3 + index * 3;
+      const imageObj = pageObj + 1;
+      const contentObj = pageObj + 2;
+      const scale = Math.min(1, contentH / Math.max(image.heightMm || contentH, 1));
+      const drawW = contentW * scale;
+      const drawH = Math.min(contentH, image.heightMm || contentH) * scale;
+      const x = marginX + (contentW - drawW) / 2;
+      const y = pageH - (marginTop + drawH) * ptPerMm;
+      const colorSpace = image.components === 1 ? '/DeviceGray' : '/DeviceRGB';
+      offsets[pageObj] = length;
+      pushText(`${pageObj} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW.toFixed(4)} ${pageH.toFixed(4)}] /Resources << /XObject << /Im0 ${imageObj} 0 R >> >> /Contents ${contentObj} 0 R >>\nendobj\n`);
+      offsets[imageObj] = length;
+      pushText(`${imageObj} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${image.widthPx} /Height ${image.heightPx} /ColorSpace ${colorSpace} /BitsPerComponent 8 /Filter /DCTDecode /Length ${image.bytes.length} >>\nstream\n`);
+      pushBytes(image.bytes);
+      pushText('\nendstream\nendobj\n');
+      offsets[contentObj] = length;
+      const content = `q\n${(drawW * ptPerMm).toFixed(3)} 0 0 ${(drawH * ptPerMm).toFixed(3)} ${(x * ptPerMm).toFixed(3)} ${y.toFixed(3)} cm\n/Im0 Do\nQ\n`;
+      const contentBytes = encoder.encode(content);
+      pushText(`${contentObj} 0 obj\n<< /Length ${contentBytes.length} >>\nstream\n`);
+      pushBytes(contentBytes);
+      pushText('endstream\nendobj\n');
+    });
+    const xrefOffset = length;
+    pushText(`xref\n0 ${objectCount + 1}\n0000000000 65535 f \n`);
+    for (let obj = 1; obj <= objectCount; obj += 1) {
+      pushText(`${String(offsets[obj] || 0).padStart(10, '0')} 00000 n \n`);
+    }
+    pushText(`trailer\n<< /Size ${objectCount + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+    const out = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return out;
+  }
+
+  function showPdfProgress(total) {
+    const old = $('#pdfProgress');
+    if (old) old.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'pdfProgress';
+    wrap.className = 'pdf-progress';
+    wrap.setAttribute('role', 'status');
+    wrap.setAttribute('aria-live', 'polite');
+    wrap.innerHTML = `<div class="pdf-progress-card">` +
+      `<span class="pdf-progress-mark">${starGlyphSvg()}</span>` +
+      `<h3 class="pdf-progress-title">正在生成 PDF</h3>` +
+      `<p class="pdf-progress-text" data-pdf-progress-text>正在准备页面…</p>` +
+      `<div class="pdf-progress-bar"><div class="pdf-progress-fill" data-pdf-progress-fill></div></div>` +
+      `<p class="pdf-progress-hint">正在把每一页排成高清图像并写入 PDF，请不要关闭当前页面。</p>` +
+      `</div>`;
+    document.body.appendChild(wrap);
+    const text = wrap.querySelector('[data-pdf-progress-text]');
+    const fill = wrap.querySelector('[data-pdf-progress-fill]');
+    return {
+      update(done, totalPages, message) {
+        const pct = totalPages ? Math.min(100, Math.round((done / totalPages) * 100)) : 0;
+        if (fill) fill.style.width = `${pct}%`;
+        if (text) text.textContent = message || `正在渲染第 ${Math.min(done, totalPages)} / ${totalPages} 页…`;
+      },
+      close() { wrap.remove(); },
+    };
+  }
+
+  async function buildPdfBytes(options, onProgress) {
+    const payload = buildPdfHtml(options);
+    if (!payload.html) throw new Error('没有可导出的内容。');
+    const lib = window.htmlToImage;
+    if (!lib || typeof lib.toJpeg !== 'function') throw new Error('PDF 页面渲染组件未加载。');
+    const root = document.createElement('div');
+    root.id = 'pdfRasterRoot';
+    root.className = 'pdf-raster-root';
+    root.setAttribute('aria-hidden', 'true');
+    root.innerHTML = payload.html;
+    document.body.appendChild(root);
+    try {
+      if (document.fonts && document.fonts.ready) await document.fonts.ready;
+      const pageEls = $$('.pdf-page', root);
+      if (!pageEls.length) throw new Error('没有可导出的页面。');
+      const images = [];
+      for (let i = 0; i < pageEls.length; i += 1) {
+        if (onProgress) onProgress(i, pageEls.length);
+        await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        const el = pageEls[i];
+        const dataUrl = await lib.toJpeg(el, {
+          quality: 0.9,
+          pixelRatio: 1.5,
+          backgroundColor: '#ffffff',
+          skipFonts: true,
+          cacheBust: false,
+        });
+        if (!dataUrl || !dataUrl.startsWith('data:image/jpeg')) throw new Error(`第 ${i + 1} 页图像生成失败。`);
+        const bytes = pdfDataUrlBytes(dataUrl);
+        const info = pdfJpegInfo(bytes);
+        if (!info) throw new Error(`第 ${i + 1} 页 JPEG 解析失败。`);
+        images.push({
+          bytes,
+          widthPx: info.width,
+          heightPx: info.height,
+          components: info.components,
+          heightMm: el.getBoundingClientRect().height / (96 / 25.4),
+        });
+        if (onProgress) onProgress(i + 1, pageEls.length);
+      }
+      const pdfBytes = buildImagePdfBytes(images);
+      return {
+        title: payload.title,
+        pageCount: payload.pageCount,
+        scopeLabel: payload.scopeLabel,
+        filename: `人物星图-${safeFilePart(payload.scopeLabel || '导出')}-${dateStamp()}.pdf`,
+        bytes: pdfBytes,
+      };
+    } finally {
+      root.remove();
+    }
+  }
+
+  async function downloadPdf(options) {
+    if (pdfBusy) {
+      toast('PDF 正在生成中，请稍候…', 'info', 2200);
+      return null;
+    }
+    pdfBusy = true;
+    let progress = null;
+    try {
+      const payload = buildPdfHtml(options);
+      if (!payload.html) {
+        toast('当前没有可以生成 PDF 的内容。', 'warn');
+        return null;
+      }
+      progress = showPdfProgress(payload.pageCount);
+      const output = await buildPdfBytes(options, (done, total) => {
+        if (progress) progress.update(done, total);
+      });
+      const blob = new Blob([output.bytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = output.filename;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      toast(`PDF 已生成（${output.pageCount} 页），已开始下载。`, 'success', 3800);
+      return output;
+    } catch (err) {
+      console.error('PDF generation failed', err);
+      toast('直接生成 PDF 失败，已打开打印窗口，请选择“另存为 PDF”。', 'warn', 5200);
+      if (progress) {
+        progress.close();
+        progress = null;
+      }
+      printPdf(options);
+      return null;
+    } finally {
+      if (progress) progress.close();
+      pdfBusy = false;
+    }
   }
 
   /* =========================================================
@@ -3692,6 +4151,15 @@
       case 'download-template':
         downloadTemplateCsv();
         break;
+      case 'pdf-select-all':
+        setAllPdfOptions(true);
+        break;
+      case 'pdf-clear-all':
+        setAllPdfOptions(false);
+        break;
+      case 'pdf-print':
+        savePdfPrint();
+        break;
       case 'load-demo':
         loadDemoPrompt();
         break;
@@ -3826,7 +4294,7 @@
 
     on('#modeView', 'click', () => setMode('view'));
     on('#modeEdit', 'click', () => setMode('edit'));
-    on('#btnPdf', 'click', () => printPdf());
+    on('#btnPdf', 'click', () => openPdfModal());
     on('#btnData', 'click', () => openDataModal());
     on('#btnNewConstellation', 'click', () => { if (ensureEdit()) openConstellationModal(); });
     on('#demoKeep', 'click', () => {
@@ -3920,8 +4388,9 @@
       const form = e.target instanceof Element ? e.target.closest('form[data-form]') : null;
       if (!form) return;
       e.preventDefault();
-      if (!ensureEdit()) { closeModal(); return; }
       const type = form.getAttribute('data-form');
+      if (type === 'pdf') { savePdfForm(); return; }
+      if (!ensureEdit()) { closeModal(); return; }
       if (type === 'constellation') saveConstellationForm();
       else if (type === 'person') savePersonForm();
       else if (type === 'relation') saveRelationForm();
@@ -3970,6 +4439,15 @@
           });
         }
       }
+      if (target.matches('[data-pdf-person-filter]')) {
+        const form = $('#pdfForm');
+        if (!form) return;
+        const q = target.value.trim().toLowerCase();
+        $$('[data-pdf-person-row]', form).forEach((row) => {
+          row.hidden = !!q && !String(row.getAttribute('data-search-text') || '').includes(q);
+        });
+        return;
+      }
     });
 
     document.addEventListener('focusout', (e) => {
@@ -4009,6 +4487,18 @@
         if (file) handleImportFile(file);
         target.value = '';
       }
+      if (target.matches('input[name="pdfGroups"], input[name="pdfPeople"], input[name="pdfGraph"]')) {
+        if (state.modal && state.modal.type === 'pdf') {
+          const options = readPdfFormOptions();
+          state.modal.groupIds = options.groups;
+          state.modal.peopleIds = options.people;
+          state.modal.graph = options.graph;
+          state.modal.error = '';
+        }
+        modalError('');
+        updatePdfSummary();
+        return;
+      }
     });
 
     document.addEventListener('keydown', (e) => {
@@ -4033,7 +4523,7 @@
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'p' || e.key === 'P')) {
         e.preventDefault();
-        printPdf();
+        openPdfModal();
         return;
       }
       if (e.key === 'Tab' && state.modal) { trapModalFocus(e); return; }
@@ -4103,6 +4593,9 @@
     openRelationModal,
     openPdf: printPdf,
     printPdf,
+    openPdfModal,
+    buildPdfBytes,
+    downloadPdf,
     buildPdfHtml,
     buildAllCsv,
     handleAction,

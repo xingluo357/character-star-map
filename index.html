@@ -1039,6 +1039,9 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
 .modal-md { max-width: 580px; }
 .modal-lg { max-width: 760px; }
 .modal-xl { max-width: 920px; }
+.modal.pdf-modal { max-height: calc(100vh - 68px); }
+.pdf-modal .modal-head, .pdf-modal .modal-foot { flex: 0 0 auto; }
+.pdf-modal .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 21px 22px 13px; border-bottom: 1px solid var(--line); }
 .modal-head h2 { margin: 4px 0 0; font-family: var(--font-serif); font-size: 22px; line-height: 1.3; letter-spacing: 0.035em; color: #fff5e2; overflow-wrap: anywhere; }
 .modal-head p { margin: 5px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
@@ -1099,6 +1102,38 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
 .data-section p { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
 .data-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .data-section .btn { min-height: 32px; padding: 0; font-size: 11.5px; }
+
+/* PDF export options modal */
+.pdf-form { display: flex; flex-direction: column; gap: 13px; }
+.pdf-export-note, .pdf-save-hint { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
+.pdf-export-note .icon, .pdf-save-hint .icon { margin-top: 2px; color: var(--gold); }
+.pdf-options { display: flex; flex-direction: column; gap: 18px; }
+.pdf-options-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.pdf-options-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.pdf-options-head h3 { margin: 0; color: var(--text-soft); font-size: 12px; font-weight: 600; letter-spacing: 0.05em; }
+.pdf-options-head p { margin: 3px 0 0; color: var(--faint); font-size: 10.5px; line-height: 1.6; }
+.pdf-option-actions { display: flex; flex: 0 0 auto; gap: 6px; }
+.pdf-count { color: var(--faint); font-size: 10.5px; line-height: 1.7; white-space: nowrap; }
+.pdf-graph-toggle { display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: rgba(6, 10, 21, 0.3); color: var(--text-soft); font-size: 11.5px; cursor: pointer; }
+.pdf-graph-toggle input { width: 15px; height: 15px; margin: 2px 0 0; accent-color: #7fe3dc; flex: 0 0 auto; }
+.pdf-graph-toggle b { font-weight: 500; }
+.pdf-graph-toggle small { display: block; margin-top: 2px; color: var(--faint); font-size: 10px; line-height: 1.55; }
+.pdf-options-section .field-input { width: 100%; }
+.pdf-pick-list { max-height: 178px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: rgba(6, 10, 21, 0.34); }
+.pdf-pick-row { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-bottom: 1px solid rgba(151, 174, 225, 0.07); cursor: pointer; }
+.pdf-pick-row:last-child { border-bottom: 0; }
+.pdf-pick-row:hover { background: rgba(127, 227, 220, 0.035); }
+.pdf-pick-row input[type="checkbox"] { width: 15px; height: 15px; accent-color: #7fe3dc; flex: 0 0 auto; }
+.pdf-pick-main { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+.pdf-pick-orb { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--c, var(--gold)) 35%, transparent); background: color-mix(in srgb, var(--c, var(--gold)) 10%, transparent); color: var(--c, var(--gold)); flex: 0 0 auto; }
+.pdf-pick-orb .icon { width: 13px; height: 13px; }
+.pdf-pick-name { color: var(--text-soft); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pdf-pick-code { color: var(--faint); font-family: var(--font-mono); font-size: 9.5px; white-space: nowrap; flex: 0 0 auto; }
+.pdf-pick-meta { color: var(--faint); font-size: 10.5px; white-space: nowrap; flex: 0 0 auto; }
+.pdf-pick-empty { padding: 18px 12px; color: var(--faint); font-size: 11.5px; text-align: center; line-height: 1.7; }
+.pdf-export-summary { color: var(--muted); font-size: 11.5px; line-height: 1.6; }
+.pdf-export-summary.is-empty { color: #ffb3bd; }
+
 .import-mode { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .radio-option { display: flex; align-items: flex-start; gap: 7px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: rgba(6, 10, 21, 0.3); cursor: pointer; transition: border-color 0.16s ease, background 0.16s ease; }
 .radio-option:has(input:checked) { border-color: rgba(127, 227, 220, 0.37); background: rgba(127, 227, 220, 0.055); }
@@ -1169,6 +1204,25 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
    Print / PDF
    ========================================================= */
 #printRoot { display: none; }
+
+.pdf-raster-root {
+  position: fixed;
+  top: 0;
+  left: -12000px;
+  z-index: -1;
+  width: 275mm;
+  margin: 0;
+  padding: 0;
+  background: #fff;
+  color: #1b2742;
+  font-family: var(--font-sans);
+  font-size: 10pt;
+  line-height: 1.55;
+  pointer-events: none;
+}
+.pdf-raster-root .pdf-page { width: 275mm; }
+.pdf-overview-page .pdf-map-card { max-width: 200mm; }
+.pdf-map-page .pdf-map-card { max-width: 220mm; }
 
 .pdf-page { color: #1b2742; font-family: var(--font-sans); }
 .pdf-cover {
@@ -1267,6 +1321,44 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
 .pdf-chip .dot { width: 1.6mm; height: 1.6mm; border-radius: 50%; background: var(--c, #b08a45); }
 .pdf-panel-sub { margin: -1.2mm 0 2.5mm; color: #8a95a9; font-size: 7.3pt; line-height: 1.6; }
 .pdf-empty { color: #8a95a9; font-size: 8pt; line-height: 1.7; }
+
+/* Direct PDF progress */
+.pdf-progress {
+  position: fixed;
+  inset: 0;
+  z-index: 3200;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(4, 8, 18, 0.74);
+  backdrop-filter: blur(6px);
+}
+.pdf-progress-card {
+  width: min(360px, 100%);
+  padding: 26px 24px 22px;
+  border: 1px solid rgba(151, 174, 225, 0.18);
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(18, 26, 48, 0.98), rgba(10, 15, 30, 0.98));
+  box-shadow: 0 26px 80px rgba(0, 0, 0, 0.55);
+  text-align: center;
+}
+.pdf-progress-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 12px;
+  border: 1px solid rgba(244, 213, 141, 0.28);
+  border-radius: 50%;
+  color: var(--gold);
+  background: rgba(244, 213, 141, 0.08);
+}
+.pdf-progress-mark svg { width: 24px; height: 24px; }
+.pdf-progress-title { margin: 0; color: var(--text); font-family: var(--font-serif); font-size: 18px; letter-spacing: 0.04em; }
+.pdf-progress-text { margin: 7px 0 14px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.pdf-progress-bar { height: 4px; overflow: hidden; border-radius: 99px; background: rgba(151, 174, 225, 0.13); }
+.pdf-progress-fill { height: 100%; width: 0%; border-radius: inherit; background: linear-gradient(90deg, #7fe3dc, #f4d58d); transition: width 0.2s ease; }
+.pdf-progress-hint { margin: 12px 0 0; color: var(--faint); font-size: 10.5px; line-height: 1.65; }
 
 /* =========================================================
    Animations
@@ -1396,6 +1488,7 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
   html, body { height: auto !important; overflow: visible !important; background: #fff !important; color: #1b2742 !important; }
   body { font-size: 10pt; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
   #app, #modalRoot, #toastRoot, .noscript { display: none !important; }
+  .pdf-raster-root, .pdf-progress { display: none !important; }
   #printRoot { display: block !important; }
   * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
   .pdf-cover { height: 181mm; }
@@ -1531,6 +1624,11 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
     <div class="noscript">人物星图需要启用 JavaScript 才能运行，请开启后再打开本页面。</div>
   </noscript>
 
+  <script>/*! html-to-image v1.11.11 | MIT License | https://github.com/bubkoo/html-to-image */
+!function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):"function"==typeof define&&define.amd?define(["exports"],e):e((t="undefined"!=typeof globalThis?globalThis:t||self).htmlToImage={})}(this,(function(t){"use strict";function e(t,e,n,r){return new(n||(n=Promise))((function(i,o){function u(t){try{a(r.next(t))}catch(t){o(t)}}function c(t){try{a(r.throw(t))}catch(t){o(t)}}function a(t){var e;t.done?i(t.value):(e=t.value,e instanceof n?e:new n((function(t){t(e)}))).then(u,c)}a((r=r.apply(t,e||[])).next())}))}function n(t,e){var n,r,i,o,u={label:0,sent:function(){if(1&i[0])throw i[1];return i[1]},trys:[],ops:[]};return o={next:c(0),throw:c(1),return:c(2)},"function"==typeof Symbol&&(o[Symbol.iterator]=function(){return this}),o;function c(c){return function(a){return function(c){if(n)throw new TypeError("Generator is already executing.");for(;o&&(o=0,c[0]&&(u=0)),u;)try{if(n=1,r&&(i=2&c[0]?r.return:c[0]?r.throw||((i=r.return)&&i.call(r),0):r.next)&&!(i=i.call(r,c[1])).done)return i;switch(r=0,i&&(c=[2&c[0],i.value]),c[0]){case 0:case 1:i=c;break;case 4:return u.label++,{value:c[1],done:!1};case 5:u.label++,r=c[1],c=[0];continue;case 7:c=u.ops.pop(),u.trys.pop();continue;default:if(!(i=u.trys,(i=i.length>0&&i[i.length-1])||6!==c[0]&&2!==c[0])){u=0;continue}if(3===c[0]&&(!i||c[1]>i[0]&&c[1]<i[3])){u.label=c[1];break}if(6===c[0]&&u.label<i[1]){u.label=i[1],i=c;break}if(i&&u.label<i[2]){u.label=i[2],u.ops.push(c);break}i[2]&&u.ops.pop(),u.trys.pop();continue}c=e.call(t,u)}catch(t){c=[6,t],r=0}finally{n=i=0}if(5&c[0])throw c[1];return{value:c[0]?c[1]:void 0,done:!0}}([c,a])}}}var r,i=(r=0,function(){return r+=1,"u".concat("0000".concat((Math.random()*Math.pow(36,4)<<0).toString(36)).slice(-4)).concat(r)});function o(t){for(var e=[],n=0,r=t.length;n<r;n++)e.push(t[n]);return e}function u(t,e){var n=(t.ownerDocument.defaultView||window).getComputedStyle(t).getPropertyValue(e);return n?parseFloat(n.replace("px","")):0}function c(t,e){void 0===e&&(e={});var n,r,i,o=e.width||(r=u(n=t,"border-left-width"),i=u(n,"border-right-width"),n.clientWidth+r+i),c=e.height||function(t){var e=u(t,"border-top-width"),n=u(t,"border-bottom-width");return t.clientHeight+e+n}(t);return{width:o,height:c}}var a=16384;function s(t,e){return void 0===e&&(e={}),t.toBlob?new Promise((function(n){t.toBlob(n,e.type?e.type:"image/png",e.quality?e.quality:1)})):new Promise((function(n){for(var r=window.atob(t.toDataURL(e.type?e.type:void 0,e.quality?e.quality:void 0).split(",")[1]),i=r.length,o=new Uint8Array(i),u=0;u<i;u+=1)o[u]=r.charCodeAt(u);n(new Blob([o],{type:e.type?e.type:"image/png"}))}))}function l(t){return new Promise((function(e,n){var r=new Image;r.decode=function(){return e(r)},r.onload=function(){return e(r)},r.onerror=n,r.crossOrigin="anonymous",r.decoding="async",r.src=t}))}function f(t){return e(this,void 0,void 0,(function(){return n(this,(function(e){return[2,Promise.resolve().then((function(){return(new XMLSerializer).serializeToString(t)})).then(encodeURIComponent).then((function(t){return"data:image/svg+xml;charset=utf-8,".concat(t)}))]}))}))}function h(t,r,i){return e(this,void 0,void 0,(function(){var e,o,u;return n(this,(function(n){return e="http://www.w3.org/2000/svg",o=document.createElementNS(e,"svg"),u=document.createElementNS(e,"foreignObject"),o.setAttribute("width","".concat(r)),o.setAttribute("height","".concat(i)),o.setAttribute("viewBox","0 0 ".concat(r," ").concat(i)),u.setAttribute("width","100%"),u.setAttribute("height","100%"),u.setAttribute("x","0"),u.setAttribute("y","0"),u.setAttribute("externalResourcesRequired","true"),o.appendChild(u),u.appendChild(t),[2,f(o)]}))}))}var d=function(t,e){if(t instanceof e)return!0;var n=Object.getPrototypeOf(t);return null!==n&&(n.constructor.name===e.name||d(n,e))};function v(t,e,n){var r=".".concat(t,":").concat(e),i=n.cssText?function(t){var e=t.getPropertyValue("content");return"".concat(t.cssText," content: '").concat(e.replace(/'|"/g,""),"';")}(n):function(t){return o(t).map((function(e){var n=t.getPropertyValue(e),r=t.getPropertyPriority(e);return"".concat(e,": ").concat(n).concat(r?" !important":"",";")})).join(" ")}(n);return document.createTextNode("".concat(r,"{").concat(i,"}"))}function p(t,e,n){var r=window.getComputedStyle(t,n),o=r.getPropertyValue("content");if(""!==o&&"none"!==o){var u=i();try{e.className="".concat(e.className," ").concat(u)}catch(t){return}var c=document.createElement("style");c.appendChild(v(u,n,r)),e.appendChild(c)}}var g="application/font-woff",m="image/jpeg",w={woff:g,woff2:g,ttf:"application/font-truetype",eot:"application/vnd.ms-fontobject",png:"image/png",jpg:m,jpeg:m,gif:"image/gif",tiff:"image/tiff",svg:"image/svg+xml",webp:"image/webp"};function b(t){var e=function(t){var e=/\.([^./]*?)$/g.exec(t);return e?e[1]:""}(t).toLowerCase();return w[e]||""}function y(t){return-1!==t.search(/^(data:)/)}function x(t,e){return"data:".concat(e,";base64,").concat(t)}function S(t,r,i){return e(this,void 0,void 0,(function(){var e,o;return n(this,(function(n){switch(n.label){case 0:return[4,fetch(t,r)];case 1:if(404===(e=n.sent()).status)throw new Error('Resource "'.concat(e.url,'" not found'));return[4,e.blob()];case 2:return o=n.sent(),[2,new Promise((function(t,n){var r=new FileReader;r.onerror=n,r.onloadend=function(){try{t(i({res:e,result:r.result}))}catch(t){n(t)}},r.readAsDataURL(o)}))]}}))}))}var E={};function C(t,r,i){return e(this,void 0,void 0,(function(){var e,o,u,c,a;return n(this,(function(n){switch(n.label){case 0:if(e=function(t,e,n){var r=t.replace(/\?.*/,"");return n&&(r=t),/ttf|otf|eot|woff2?/i.test(r)&&(r=r.replace(/.*\//,"")),e?"[".concat(e,"]").concat(r):r}(t,r,i.includeQueryParams),null!=E[e])return[2,E[e]];i.cacheBust&&(t+=(/\?/.test(t)?"&":"?")+(new Date).getTime()),n.label=1;case 1:return n.trys.push([1,3,,4]),[4,S(t,i.fetchRequestInit,(function(t){var e=t.res,n=t.result;return r||(r=e.headers.get("Content-Type")||""),function(t){return t.split(/,/)[1]}(n)}))];case 2:return u=n.sent(),o=x(u,r),[3,4];case 3:return c=n.sent(),o=i.imagePlaceholder||"",a="Failed to fetch resource: ".concat(t),c&&(a="string"==typeof c?c:c.message),a&&console.warn(a),[3,4];case 4:return E[e]=o,[2,o]}}))}))}function P(t){return e(this,void 0,void 0,(function(){var e;return n(this,(function(n){return"data:,"===(e=t.toDataURL())?[2,t.cloneNode(!1)]:[2,l(e)]}))}))}function R(t,r){return e(this,void 0,void 0,(function(){var e,i,o,u;return n(this,(function(n){switch(n.label){case 0:return t.currentSrc?(e=document.createElement("canvas"),i=e.getContext("2d"),e.width=t.clientWidth,e.height=t.clientHeight,null==i||i.drawImage(t,0,0,e.width,e.height),[2,l(e.toDataURL())]):(o=t.poster,u=b(o),[4,C(o,u,r)]);case 1:return[2,l(n.sent())]}}))}))}function T(t){var r;return e(this,void 0,void 0,(function(){return n(this,(function(e){switch(e.label){case 0:return e.trys.push([0,3,,4]),(null===(r=null==t?void 0:t.contentDocument)||void 0===r?void 0:r.body)?[4,L(t.contentDocument.body,{},!0)]:[3,2];case 1:return[2,e.sent()];case 2:return[3,4];case 3:return e.sent(),[3,4];case 4:return[2,t.cloneNode(!1)]}}))}))}function A(t,e){return d(e,Element)&&(function(t,e){var n=e.style;if(n){var r=window.getComputedStyle(t);r.cssText?(n.cssText=r.cssText,n.transformOrigin=r.transformOrigin):o(r).forEach((function(i){var o=r.getPropertyValue(i);if("font-size"===i&&o.endsWith("px")){var u=Math.floor(parseFloat(o.substring(0,o.length-2)))-.1;o="".concat(u,"px")}d(t,HTMLIFrameElement)&&"display"===i&&"inline"===o&&(o="block"),"d"===i&&e.getAttribute("d")&&(o="path(".concat(e.getAttribute("d"),")")),n.setProperty(i,o,r.getPropertyPriority(i))}))}}(t,e),function(t,e){p(t,e,":before"),p(t,e,":after")}(t,e),function(t,e){d(t,HTMLTextAreaElement)&&(e.innerHTML=t.value),d(t,HTMLInputElement)&&e.setAttribute("value",t.value)}(t,e),function(t,e){if(d(t,HTMLSelectElement)){var n=e,r=Array.from(n.children).find((function(e){return t.value===e.getAttribute("value")}));r&&r.setAttribute("selected","")}}(t,e)),e}function L(t,r,i){return e(this,void 0,void 0,(function(){return n(this,(function(u){return i||!r.filter||r.filter(t)?[2,Promise.resolve(t).then((function(t){return function(t,r){return e(this,void 0,void 0,(function(){return n(this,(function(e){return d(t,HTMLCanvasElement)?[2,P(t)]:d(t,HTMLVideoElement)?[2,R(t,r)]:d(t,HTMLIFrameElement)?[2,T(t)]:[2,t.cloneNode(!1)]}))}))}(t,r)})).then((function(i){return function(t,r,i){var u,c;return e(this,void 0,void 0,(function(){var e;return n(this,(function(n){switch(n.label){case 0:return e=[],0===(e=null!=(a=t).tagName&&"SLOT"===a.tagName.toUpperCase()&&t.assignedNodes?o(t.assignedNodes()):d(t,HTMLIFrameElement)&&(null===(u=t.contentDocument)||void 0===u?void 0:u.body)?o(t.contentDocument.body.childNodes):o((null!==(c=t.shadowRoot)&&void 0!==c?c:t).childNodes)).length||d(t,HTMLVideoElement)?[2,r]:[4,e.reduce((function(t,e){return t.then((function(){return L(e,i)})).then((function(t){t&&r.appendChild(t)}))}),Promise.resolve())];case 1:return n.sent(),[2,r]}var a}))}))}(t,i,r)})).then((function(e){return A(t,e)})).then((function(t){return function(t,r){return e(this,void 0,void 0,(function(){var e,i,o,u,c,a,s,l,f,h,d,v,p;return n(this,(function(n){switch(n.label){case 0:if(0===(e=t.querySelectorAll?t.querySelectorAll("use"):[]).length)return[2,t];i={},p=0,n.label=1;case 1:return p<e.length?(o=e[p],(u=o.getAttribute("xlink:href"))?(c=t.querySelector(u),a=document.querySelector(u),c||!a||i[u]?[3,3]:(s=i,l=u,[4,L(a,r,!0)])):[3,3]):[3,4];case 2:s[l]=n.sent(),n.label=3;case 3:return p++,[3,1];case 4:if((f=Object.values(i)).length){for(h="http://www.w3.org/1999/xhtml",(d=document.createElementNS(h,"svg")).setAttribute("xmlns",h),d.style.position="absolute",d.style.width="0",d.style.height="0",d.style.overflow="hidden",d.style.display="none",v=document.createElementNS(h,"defs"),d.appendChild(v),p=0;p<f.length;p++)v.appendChild(f[p]);t.appendChild(d)}return[2,t]}}))}))}(t,r)}))]:[2,null]}))}))}var N=/url\((['"]?)([^'"]+?)\1\)/g,k=/url\([^)]+\)\s*format\((["']?)([^"']+)\1\)/g,I=/src:\s*(?:url\([^)]+\)\s*format\([^)]+\)[,;]\s*)+/g;function D(t,r,i,o,u){return e(this,void 0,void 0,(function(){var e,c,a,s;return n(this,(function(n){switch(n.label){case 0:return n.trys.push([0,5,,6]),e=i?function(t,e){if(t.match(/^[a-z]+:\/\//i))return t;if(t.match(/^\/\//))return window.location.protocol+t;if(t.match(/^[a-z]+:/i))return t;var n=document.implementation.createHTMLDocument(),r=n.createElement("base"),i=n.createElement("a");return n.head.appendChild(r),n.body.appendChild(i),e&&(r.href=e),i.href=t,i.href}(r,i):r,c=b(r),a=void 0,u?[4,u(e)]:[3,2];case 1:return s=n.sent(),a=x(s,c),[3,4];case 2:return[4,C(e,c,o)];case 3:a=n.sent(),n.label=4;case 4:return[2,t.replace((l=r,f=l.replace(/([.*+?^${}()|\[\]\/\\])/g,"\\$1"),new RegExp("(url\\(['\"]?)(".concat(f,")(['\"]?\\))"),"g")),"$1".concat(a,"$3"))];case 5:return n.sent(),[3,6];case 6:return[2,t]}var l,f}))}))}function M(t){return-1!==t.search(N)}function H(t,r,i){return e(this,void 0,void 0,(function(){var e,o;return n(this,(function(n){return M(t)?(e=function(t,e){var n=e.preferredFontFormat;return n?t.replace(I,(function(t){for(;;){var e=k.exec(t)||[],r=e[0],i=e[2];if(!i)return"";if(i===n)return"src: ".concat(r,";")}})):t}(t,i),o=function(t){var e=[];return t.replace(N,(function(t,n,r){return e.push(r),t})),e.filter((function(t){return!y(t)}))}(e),[2,o.reduce((function(t,e){return t.then((function(t){return D(t,e,r,i)}))}),Promise.resolve(e))]):[2,t]}))}))}function V(t,r,i){var o;return e(this,void 0,void 0,(function(){var e,u;return n(this,(function(n){switch(n.label){case 0:return(e=null===(o=r.style)||void 0===o?void 0:o.getPropertyValue(t))?[4,H(e,null,i)]:[3,2];case 1:return u=n.sent(),r.style.setProperty(t,u,r.style.getPropertyPriority(t)),[2,!0];case 2:return[2,!1]}}))}))}function F(t,r){return e(this,void 0,void 0,(function(){return n(this,(function(e){switch(e.label){case 0:return[4,V("background",t,r)];case 1:return e.sent()?[3,3]:[4,V("background-image",t,r)];case 2:e.sent(),e.label=3;case 3:return[4,V("mask",t,r)];case 4:return e.sent()?[3,6]:[4,V("mask-image",t,r)];case 5:e.sent(),e.label=6;case 6:return[2]}}))}))}function j(t,r){return e(this,void 0,void 0,(function(){var e,i,o;return n(this,(function(n){switch(n.label){case 0:return(e=d(t,HTMLImageElement))&&!y(t.src)||d(t,SVGImageElement)&&!y(t.href.baseVal)?[4,C(i=e?t.src:t.href.baseVal,b(i),r)]:[2];case 1:return o=n.sent(),[4,new Promise((function(n,r){t.onload=n,t.onerror=r;var i=t;i.decode&&(i.decode=n),"lazy"===i.loading&&(i.loading="eager"),e?(t.srcset="",t.src=o):t.href.baseVal=o}))];case 2:return n.sent(),[2]}}))}))}function q(t,r){return e(this,void 0,void 0,(function(){var e,i;return n(this,(function(n){switch(n.label){case 0:return e=o(t.childNodes),i=e.map((function(t){return U(t,r)})),[4,Promise.all(i).then((function(){return t}))];case 1:return n.sent(),[2]}}))}))}function U(t,r){return e(this,void 0,void 0,(function(){return n(this,(function(e){switch(e.label){case 0:return d(t,Element)?[4,F(t,r)]:[3,4];case 1:return e.sent(),[4,j(t,r)];case 2:return e.sent(),[4,q(t,r)];case 3:e.sent(),e.label=4;case 4:return[2]}}))}))}var O={};function B(t){return e(this,void 0,void 0,(function(){var e,r;return n(this,(function(n){switch(n.label){case 0:return null!=(e=O[t])?[2,e]:[4,fetch(t)];case 1:return[4,n.sent().text()];case 2:return r=n.sent(),e={url:t,cssText:r},O[t]=e,[2,e]}}))}))}function z(t,r){return e(this,void 0,void 0,(function(){var i,o,u,c,a=this;return n(this,(function(s){return i=t.cssText,o=/url\(["']?([^"')]+)["']?\)/g,u=i.match(/url\([^)]+\)/g)||[],c=u.map((function(u){return e(a,void 0,void 0,(function(){var e;return n(this,(function(n){return(e=u.replace(o,"$1")).startsWith("https://")||(e=new URL(e,t.url).href),[2,S(e,r.fetchRequestInit,(function(t){var e=t.result;return i=i.replace(u,"url(".concat(e,")")),[u,e]}))]}))}))})),[2,Promise.all(c).then((function(){return i}))]}))}))}function W(t){if(null==t)return[];for(var e=[],n=t.replace(/(\/\*[\s\S]*?\*\/)/gi,""),r=new RegExp("((@.*?keyframes [\\s\\S]*?){([\\s\\S]*?}\\s*?)})","gi");;){if(null===(u=r.exec(n)))break;e.push(u[0])}n=n.replace(r,"");for(var i=/@import[\s\S]*?url\([^)]*\)[\s\S]*?;/gi,o=new RegExp("((\\s*?(?:\\/\\*[\\s\\S]*?\\*\\/)?\\s*?@media[\\s\\S]*?){([\\s\\S]*?)}\\s*?})|(([\\s\\S]*?){([\\s\\S]*?)})","gi");;){var u;if(null===(u=i.exec(n))){if(null===(u=o.exec(n)))break;i.lastIndex=o.lastIndex}else o.lastIndex=i.lastIndex;e.push(u[0])}return e}function $(t,r){return e(this,void 0,void 0,(function(){var e,i;return n(this,(function(n){return e=[],i=[],t.forEach((function(e){if("cssRules"in e)try{o(e.cssRules||[]).forEach((function(t,n){if(t.type===CSSRule.IMPORT_RULE){var o=n+1,u=B(t.href).then((function(t){return z(t,r)})).then((function(t){return W(t).forEach((function(t){try{e.insertRule(t,t.startsWith("@import")?o+=1:e.cssRules.length)}catch(e){console.error("Error inserting rule from remote css",{rule:t,error:e})}}))})).catch((function(t){console.error("Error loading remote css",t.toString())}));i.push(u)}}))}catch(o){var n=t.find((function(t){return null==t.href}))||document.styleSheets[0];null!=e.href&&i.push(B(e.href).then((function(t){return z(t,r)})).then((function(t){return W(t).forEach((function(t){n.insertRule(t,e.cssRules.length)}))})).catch((function(t){console.error("Error loading remote stylesheet",t)}))),console.error("Error inlining remote css file",o)}})),[2,Promise.all(i).then((function(){return t.forEach((function(t){if("cssRules"in t)try{o(t.cssRules||[]).forEach((function(t){e.push(t)}))}catch(e){console.error("Error while reading CSS rules from ".concat(t.href),e)}})),e}))]}))}))}function _(t){return t.filter((function(t){return t.type===CSSRule.FONT_FACE_RULE})).filter((function(t){return M(t.style.getPropertyValue("src"))}))}function G(t,r){return e(this,void 0,void 0,(function(){return n(this,(function(e){switch(e.label){case 0:if(null==t.ownerDocument)throw new Error("Provided element is not within a Document");return[4,$(o(t.ownerDocument.styleSheets),r)];case 1:return[2,_(e.sent())]}}))}))}function J(t,r){return e(this,void 0,void 0,(function(){var e;return n(this,(function(n){switch(n.label){case 0:return[4,G(t,r)];case 1:return e=n.sent(),[4,Promise.all(e.map((function(t){var e=t.parentStyleSheet?t.parentStyleSheet.href:null;return H(t.cssText,e,r)})))];case 2:return[2,n.sent().join("\n")]}}))}))}function Q(t,r){return e(this,void 0,void 0,(function(){var e,i,o,u,c;return n(this,(function(n){switch(n.label){case 0:return null==r.fontEmbedCSS?[3,1]:(i=r.fontEmbedCSS,[3,5]);case 1:return r.skipFonts?(o=null,[3,4]):[3,2];case 2:return[4,J(t,r)];case 3:o=n.sent(),n.label=4;case 4:i=o,n.label=5;case 5:return(e=i)&&(u=document.createElement("style"),c=document.createTextNode(e),u.appendChild(c),t.firstChild?t.insertBefore(u,t.firstChild):t.appendChild(u)),[2]}}))}))}function X(t,r){return void 0===r&&(r={}),e(this,void 0,void 0,(function(){var e,i,o,u;return n(this,(function(n){switch(n.label){case 0:return e=c(t,r),i=e.width,o=e.height,[4,L(t,r,!0)];case 1:return[4,Q(u=n.sent(),r)];case 2:return n.sent(),[4,U(u,r)];case 3:return n.sent(),function(t,e){var n=t.style;e.backgroundColor&&(n.backgroundColor=e.backgroundColor),e.width&&(n.width="".concat(e.width,"px")),e.height&&(n.height="".concat(e.height,"px"));var r=e.style;null!=r&&Object.keys(r).forEach((function(t){n[t]=r[t]}))}(u,r),[4,h(u,i,o)];case 4:return[2,n.sent()]}}))}))}function K(t,r){return void 0===r&&(r={}),e(this,void 0,void 0,(function(){var e,i,o,u,s,f,h,d,v;return n(this,(function(n){switch(n.label){case 0:return e=c(t,r),i=e.width,o=e.height,[4,X(t,r)];case 1:return[4,l(n.sent())];case 2:return u=n.sent(),s=document.createElement("canvas"),f=s.getContext("2d"),h=r.pixelRatio||function(){var t,e;try{e=process}catch(t){}var n=e&&e.env?e.env.devicePixelRatio:null;return n&&(t=parseInt(n,10),Number.isNaN(t)&&(t=1)),t||window.devicePixelRatio||1}(),d=r.canvasWidth||i,v=r.canvasHeight||o,s.width=d*h,s.height=v*h,r.skipAutoScale||function(t){(t.width>a||t.height>a)&&(t.width>a&&t.height>a?t.width>t.height?(t.height*=a/t.width,t.width=a):(t.width*=a/t.height,t.height=a):t.width>a?(t.height*=a/t.width,t.width=a):(t.width*=a/t.height,t.height=a))}(s),s.style.width="".concat(d),s.style.height="".concat(v),r.backgroundColor&&(f.fillStyle=r.backgroundColor,f.fillRect(0,0,s.width,s.height)),f.drawImage(u,0,0,s.width,s.height),[2,s]}}))}))}t.getFontEmbedCSS=function(t,r){return void 0===r&&(r={}),e(this,void 0,void 0,(function(){return n(this,(function(e){return[2,J(t,r)]}))}))},t.toBlob=function(t,r){return void 0===r&&(r={}),e(this,void 0,void 0,(function(){return n(this,(function(e){switch(e.label){case 0:return[4,K(t,r)];case 1:return[4,s(e.sent())];case 2:return[2,e.sent()]}}))}))},t.toCanvas=K,t.toJpeg=function(t,r){return void 0===r&&(r={}),e(this,void 0,void 0,(function(){return n(this,(function(e){switch(e.label){case 0:return[4,K(t,r)];case 1:return[2,e.sent().toDataURL("image/jpeg",r.quality||1)]}}))}))},t.toPixelData=function(t,r){return void 0===r&&(r={}),e(this,void 0,void 0,(function(){var e,i,o,u;return n(this,(function(n){switch(n.label){case 0:return e=c(t,r),i=e.width,o=e.height,[4,K(t,r)];case 1:return u=n.sent(),[2,u.getContext("2d").getImageData(0,0,i,o).data]}}))}))},t.toPng=function(t,r){return void 0===r&&(r={}),e(this,void 0,void 0,(function(){return n(this,(function(e){switch(e.label){case 0:return[4,K(t,r)];case 1:return[2,e.sent().toDataURL()]}}))}))},t.toSvg=X}));
+
+
+</script>
   <script>(() => {
   'use strict';
 
@@ -3278,6 +3376,7 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
       case 'person': html = renderPersonModal(); break;
       case 'relation': html = renderRelationModal(); break;
       case 'data': html = renderDataModal(); break;
+      case 'pdf': html = renderPdfModal(); break;
       default: html = '';
     }
     root.innerHTML = html;
@@ -4312,24 +4411,240 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
   /* =========================================================
      PDF / 打印
      ========================================================= */
+  let pdfBusy = false;
+
+  function pdfOptionSummaryText(groupCount, personCount, graph) {
+    return `已选 ${groupCount} 个星座 · ${personCount} 位人物 · 关系图${graph ? '已开启' : '已关闭'}`;
+  }
+
+  function openPdfModal() {
+    if (pdfBusy) {
+      toast('PDF 正在生成中，请等下载完成后再试。', 'info', 2400);
+      return;
+    }
+    if (state.modal) return;
+    const groups = getGroupViews();
+    const groupIds = new Set();
+    const personIds = new Set();
+    if (state.activeId === 'all') {
+      for (const group of groups) groupIds.add(group.id);
+      for (const person of state.data.people) personIds.add(person.id);
+    } else {
+      const group = groups.find((item) => item.id === state.activeId);
+      if (group) {
+        groupIds.add(group.id);
+        for (const membership of group.members) personIds.add(membership.personId);
+      }
+    }
+    if (!groups.length && !state.data.people.length) {
+      toast('还没有可以导出的人物或星座。', 'warn');
+      return;
+    }
+    openModal({
+      type: 'pdf',
+      groupIds: Array.from(groupIds),
+      peopleIds: Array.from(personIds),
+      graph: true,
+      error: '',
+    });
+  }
+
+  function readPdfFormOptions() {
+    const form = $('#pdfForm');
+    if (!form) return { groups: [], people: [], graph: true };
+    return {
+      groups: $$('input[name="pdfGroups"]:checked', form).map((input) => input.value),
+      people: $$('input[name="pdfPeople"]:checked', form).map((input) => input.value),
+      graph: !!(form.querySelector('input[name="pdfGraph"]') || {}).checked,
+    };
+  }
+
+  function updatePdfSummary() {
+    const form = $('#pdfForm');
+    if (!form) return;
+    const allGroups = $$('input[name="pdfGroups"]', form);
+    const allPeople = $$('input[name="pdfPeople"]', form);
+    const groupCount = allGroups.filter((input) => input.checked).length;
+    const personCount = allPeople.filter((input) => input.checked).length;
+    const graph = !!(form.querySelector('input[name="pdfGraph"]') || {}).checked;
+    const summary = $('#modalRoot [data-pdf-summary]');
+    if (summary) {
+      summary.textContent = pdfOptionSummaryText(groupCount, personCount, graph);
+      summary.classList.toggle('is-empty', groupCount + personCount === 0);
+    }
+    const groupLabel = $('#modalRoot [data-pdf-groups-count]');
+    if (groupLabel) groupLabel.textContent = `${groupCount} / ${allGroups.length} 个`;
+    const peopleLabel = $('#modalRoot [data-pdf-people-count]');
+    if (peopleLabel) peopleLabel.textContent = `${personCount} / ${allPeople.length} 位`;
+  }
+
+  function setAllPdfOptions(select) {
+    const form = $('#pdfForm');
+    if (!form) return;
+    $$('input[name="pdfGroups"], input[name="pdfPeople"]', form).forEach((input) => {
+      input.checked = select;
+    });
+    const graph = form.querySelector('input[name="pdfGraph"]');
+    if (select && graph) graph.checked = true;
+    const filter = form.querySelector('[data-pdf-person-filter]');
+    if (filter) filter.value = '';
+    $$('[data-pdf-person-row]', form).forEach((row) => { row.hidden = false; });
+    if (state.modal && state.modal.type === 'pdf') {
+      state.modal.groupIds = select ? getGroupViews().map((group) => group.id) : [];
+      state.modal.peopleIds = select ? state.data.people.map((person) => person.id) : [];
+      state.modal.graph = !!(graph && graph.checked);
+      state.modal.error = '';
+    }
+    modalError('');
+    updatePdfSummary();
+  }
+
+  function validatePdfOptions(options) {
+    if (!options.groups.length && !options.people.length) {
+      modalError('至少选择一个星座或一位人物，再生成 PDF。');
+      return false;
+    }
+    const payload = buildPdfHtml(options);
+    if (!payload.html) {
+      modalError('没有可导出的内容，请检查当前选择。');
+      return false;
+    }
+    return true;
+  }
+
+  async function savePdfForm() {
+    const options = readPdfFormOptions();
+    if (!validatePdfOptions(options)) return;
+    if (pdfBusy) {
+      modalError('PDF 正在生成中，请稍候…');
+      return;
+    }
+    closeModal();
+    await downloadPdf(options);
+  }
+
+  function savePdfPrint() {
+    const options = readPdfFormOptions();
+    if (!validatePdfOptions(options)) return;
+    if (pdfBusy) {
+      modalError('PDF 正在生成中，请稍候…');
+      return;
+    }
+    closeModal();
+    printPdf(options);
+  }
+
+  function renderPdfModal() {
+    const m = state.modal;
+    const groups = getGroupViews();
+    const groupSet = new Set(m.groupIds || []);
+    const peopleSet = new Set(m.peopleIds || []);
+    const selectedGroups = groups.filter((group) => groupSet.has(group.id)).length;
+    const selectedPeople = state.data.people.filter((person) => peopleSet.has(person.id)).length;
+    const graph = m.graph !== false;
+    const groupRows = groups.map((group) => {
+      const checked = groupSet.has(group.id);
+      return `<label class="pdf-pick-row" data-pdf-group-row>` +
+        `<input type="checkbox" name="pdfGroups" value="${esc(group.id)}" data-pdf-group ${checked ? 'checked' : ''}>` +
+        `<span class="pdf-pick-main"><span class="pdf-pick-orb" style="--c:${safeColor(group.color)}">${starGlyphSvg()}</span>` +
+        `<span class="pdf-pick-name">${esc(group.name)}</span></span>` +
+        `<span class="pdf-pick-meta">${group.members.length} 人${group.virtual ? ' · 散星' : ''}</span>` +
+        `</label>`;
+    }).join('');
+    const personRows = state.data.people.map((person) => {
+      const checked = peopleSet.has(person.id);
+      const search = `${person.name || ''} ${person.code || ''}`.toLowerCase();
+      const count = getMemberships(person.id).length;
+      return `<label class="pdf-pick-row" data-pdf-person-row data-search-text="${esc(search)}">` +
+        `<input type="checkbox" name="pdfPeople" value="${esc(person.id)}" data-pdf-person ${checked ? 'checked' : ''}>` +
+        `<span class="pdf-pick-main"><span class="pdf-pick-name">${esc(person.name || '未命名')}</span>` +
+        `<span class="pdf-pick-code">${esc(person.code || '—')}</span></span>` +
+        `<span class="pdf-pick-meta">${count} 个星座</span>` +
+        `</label>`;
+    }).join('');
+    const emptyGroups = `<div class="pdf-pick-empty">还没有星座。你仍然可以只导出人物档案。</div>`;
+    const emptyPeople = `<div class="pdf-pick-empty">还没有人物。你仍然可以只导出星座名册。</div>`;
+    const body = `<form id="pdfForm" class="pdf-form" data-form="pdf">` +
+      `<div class="modal-error" data-modal-error ${m.error ? '' : 'hidden'}>${esc(m.error || '')}</div>` +
+      `<p class="pdf-export-note">${icon('i-pdf')}<span>选择这次要收进 PDF 的星座和人物。星座会带出完整成员名册与关系；人物勾选只控制个人档案页。导出只读取数据，不会改动已保存的内容。</span></p>` +
+      `<div class="pdf-options">` +
+      `<section class="pdf-options-section">` +
+      `<div class="pdf-options-head"><div><h3>星座与关系图</h3><p>勾选要收录的星座；是否绘制星图由下面的开关单独控制。</p></div>` +
+      `<div class="pdf-option-actions">` +
+      `<button class="btn btn-ghost btn-sm" type="button" data-action="pdf-select-all">全选</button>` +
+      `<button class="btn btn-ghost btn-sm" type="button" data-action="pdf-clear-all">清空</button>` +
+      `</div></div>` +
+      `<label class="pdf-graph-toggle"><input type="checkbox" name="pdfGraph" ${graph ? 'checked' : ''}>` +
+      `<span><b>包含关系星图</b><small>开启时加入总览和每个星座的星图页；关闭后只保留名册、关系文字与人物档案。</small></span></label>` +
+      `<div class="pdf-pick-list" data-pdf-groups>${groupRows || emptyGroups}</div>` +
+      `</section>` +
+      `<section class="pdf-options-section">` +
+      `<div class="pdf-options-head"><div><h3>人物档案</h3><p>选择要为哪些人物生成个人档案页。</p></div>` +
+      `<span class="pdf-count" data-pdf-people-count>${selectedPeople} / ${state.data.people.length} 位</span></div>` +
+      `<input class="field-input" type="search" data-pdf-person-filter placeholder="筛选姓名或编号…" aria-label="筛选要导出的人物" autocomplete="off">` +
+      `<div class="pdf-pick-list" data-pdf-people>${personRows || emptyPeople}</div>` +
+      `</section>` +
+      `</div>` +
+      `<p class="pdf-save-hint">${icon('i-download')}<span>点击“下载 PDF”会直接保存到本地；也可以选择“系统打印”，在打印窗口里选择“另存为 PDF”。导出只读取数据，不会改动已保存的内容。</span></p>` +
+      `</form>`;
+    const foot = `<div class="foot-left pdf-export-summary" data-pdf-summary>${esc(pdfOptionSummaryText(selectedGroups, selectedPeople, graph))}</div>` +
+      `<button class="btn" type="button" data-action="close-modal">取消</button>` +
+      `<button class="btn btn-soft" type="button" data-action="pdf-print">${icon('i-pdf')}系统打印</button>` +
+      `<button class="btn btn-primary" type="submit" form="pdfForm">${icon('i-download')}下载 PDF</button>`;
+    return modalChrome({
+      eyebrow: 'EXPORT PDF',
+      title: '导出 PDF',
+      subtitle: '选择要收进 PDF 的星座和人物；导出不会修改你的资料。',
+      body,
+      foot,
+      size: 'modal-lg pdf-modal',
+    });
+  }
+
   function pdfSafeName(person) {
     return person ? (person.name || '未命名') : '未知人物';
   }
-  function pdfScopeData() {
-    const all = state.activeId === 'all';
+  function pdfScopeData(options) {
+    const explicit = options && typeof options === 'object';
+    const allGroups = getGroupViews();
     let groups;
     let people;
-    if (all) {
-      groups = getGroupViews();
-      people = state.data.people.slice();
+    let all;
+    if (explicit) {
+      const groupIds = new Set(Array.isArray(options.groups) ? options.groups : []);
+      const personIds = new Set(Array.isArray(options.people) ? options.people : []);
+      groups = allGroups.filter((g) => groupIds.has(g.id));
+      people = state.data.people.filter((p) => personIds.has(p.id));
+      all = groups.length === allGroups.length &&
+        allGroups.every((g) => groupIds.has(g.id)) &&
+        people.length === state.data.people.length;
     } else {
-      const group = getGroupView(state.activeId);
-      groups = group ? [group] : [];
-      const ids = new Set(groups.flatMap((g) => g.members.map((m) => m.personId)));
-      people = state.data.people.filter((p) => ids.has(p.id));
+      all = state.activeId === 'all';
+      if (all) {
+        groups = allGroups;
+        people = state.data.people.slice();
+      } else {
+        const group = getGroupView(state.activeId);
+        groups = group ? [group] : [];
+        const ids = new Set(groups.flatMap((g) => g.members.map((m) => m.personId)));
+        people = state.data.people.filter((p) => ids.has(p.id));
+      }
     }
-    const title = all ? '全部星图' : (groups[0] ? groups[0].name : '人物星图');
-    return { all, groups, people, title };
+    const singleGroup = groups.length === 1 ? groups[0] : null;
+    let title = '自定义星图';
+    if (all) title = '全部星图';
+    else if (!groups.length) title = '人物档案';
+    else if (singleGroup) title = singleGroup.name;
+    const graph = explicit ? options.graph !== false : true;
+    return {
+      all,
+      groups,
+      people,
+      title,
+      graph,
+      includeOverview: graph && (all || groups.length > 1),
+      singleGroupId: all ? null : (singleGroup ? singleGroup.id : null),
+    };
   }
   function pdfChunk(list, size) {
     const out = [];
@@ -4371,10 +4686,23 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
     const more = scope.groups.length > 7 ? `<span class="scope-chip">+${scope.groups.length - 7}</span>` : '';
     const title = scope.title;
     const titleSize = title.length > 12 ? 28 : (title.length > 8 ? 32 : 38);
-    const kicker = scope.all ? 'COMPLETE STAR ATLAS' : 'CONSTELLATION FILE';
+    const kicker = scope.all
+      ? 'COMPLETE STAR ATLAS'
+      : scope.groups.length > 1
+        ? 'CUSTOM STAR ATLAS'
+        : scope.groups.length === 1
+          ? 'CONSTELLATION FILE'
+          : 'PERSON FILES';
     const intro = scope.all
       ? `把散落在不同关系里的同一个人，连成一张可以翻阅的星图。本册收录 ${scope.people.length} 位人物的档案与 ${scope.groups.length} 个星座的关系全貌。`
-      : `这是「${title}」的星座档案。星图里的每一颗星都是一位真实存在的人，每一条线都是一段被记住的关系。`;
+      : scope.groups.length > 1
+        ? `这是从星图中选出的一个片段：${scope.groups.length} 个星座的关系与 ${scope.people.length} 位人物的档案。`
+        : scope.groups.length === 1
+          ? `这是「${title}」的星座档案。星图里的每一颗星都是一位真实存在的人，每一条线都是一段被记住的关系。`
+          : `本册收录 ${scope.people.length} 位人物的档案，按你的选择整理成册。`;
+    const scopeBlock = scope.groups.length
+      ? `<div class="pdf-cover-scope"><small>星座范围</small><div class="scope-chips">${chips}${more}</div></div>`
+      : '';
     return `<section class="pdf-page pdf-cover">` +
       pdfCoverStarsSvg() +
       `<div class="pdf-cover-top">` +
@@ -4392,7 +4720,7 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
       `<div class="pdf-cover-stat"><b>${realGroupCount}</b><span>星座</span></div>` +
       `<div class="pdf-cover-stat"><b>${relationCount}</b><span>星座内关系对</span></div>` +
       `</div>` +
-      `<div class="pdf-cover-scope"><small>星座范围</small><div class="scope-chips">${chips}${more}</div></div>` +
+      scopeBlock +
       `</div>` +
       `</section>`;
   }
@@ -4475,7 +4803,7 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
       return { className: 'pdf-overview-page', html: head + pdfMapSvgHtml(chunk, true, scope.title) };
     });
   }
-  function pdfConstellationPagesHtml(group, scope) {
+  function pdfConstellationPagesHtml(group, scope, includeMap = true) {
     const typeName = group.virtual ? '散星' : typeInfo(group.type).name;
     const memberChunks = pdfChunk(group.members, 10);
     const relations = group.virtual ? [] : explicitRelationsForGroup(group.id);
@@ -4489,10 +4817,13 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
       meta: group.description || (group.virtual ? '尚未加入任何星座的人物' : '星座内情境关系会自动生成，显式标注会覆盖默认关系。'),
       right: pageRight,
     });
-    const pages = [{
-      className: 'pdf-map-page',
-      html: mapHead + pdfMapSvgHtml([group], false, group.name),
-    }];
+    const pages = [];
+    if (includeMap) {
+      pages.push({
+        className: 'pdf-map-page',
+        html: mapHead + pdfMapSvgHtml([group], false, group.name),
+      });
+    }
     const pairCount = group.virtual ? 0 : groupPairCount(group.members.length);
     const contextText = group.virtual
       ? '散星尚未加入任何星座，因此没有自动生成的星座内关系。'
@@ -4548,7 +4879,7 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
   }
   function pdfPersonPageHtml(person, scope) {
     const memberships = getMemberships(person.id);
-    const preferredGroup = scope.all ? null : (scope.groups[0] ? scope.groups[0].id : null);
+    const preferredGroup = scope.singleGroupId || null;
     const color = personColor(person.id, preferredGroup);
     const age = ageOf(person.birthDate);
     const birth = person.birthDate ? `${birthDateText(person.birthDate)}${age !== null ? `（${age} 岁）` : ''}` : '未填写';
@@ -4600,18 +4931,18 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
       `</div>`;
     return head + body;
   }
-  function buildPdfHtml() {
-    const scope = pdfScopeData();
+  function buildPdfHtml(options) {
+    const scope = pdfScopeData(options);
     if (!scope.people.length && !scope.groups.length) {
       return { title: '人物星图', html: '', pageCount: 0, scopeLabel: '全部星图' };
     }
     const pages = [];
     pages.push({ cover: true, html: pdfCoverPageHtml(scope) });
-    if (scope.all) {
+    if (scope.includeOverview) {
       for (const page of pdfOverviewPagesHtml(scope)) pages.push(page);
     }
     for (const group of scope.groups) {
-      for (const page of pdfConstellationPagesHtml(group, scope)) pages.push(page);
+      for (const page of pdfConstellationPagesHtml(group, scope, scope.graph)) pages.push(page);
     }
     for (const person of scope.people) pages.push({ html: pdfPersonPageHtml(person, scope) });
     const total = pages.length;
@@ -4626,8 +4957,8 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
       scopeLabel: scope.title,
     };
   }
-  function printPdf() {
-    const payload = buildPdfHtml();
+  function printPdf(options) {
+    const payload = buildPdfHtml(options);
     if (!payload.html) {
       toast('当前没有可以生成 PDF 的人物或星座。', 'warn');
       return null;
@@ -4646,6 +4977,232 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
     window.print();
     setTimeout(restoreTitle, 400);
     return payload;
+  }
+
+  function pdfDataUrlBytes(dataUrl) {
+    const comma = String(dataUrl || '').indexOf(',');
+    if (comma < 0) throw new Error('PDF 图像数据无效。');
+    const binary = atob(String(dataUrl).slice(comma + 1));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  function pdfJpegInfo(bytes) {
+    if (!bytes || bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+    let i = 2;
+    while (i + 3 < bytes.length) {
+      if (bytes[i] !== 0xff) { i += 1; continue; }
+      while (i < bytes.length && bytes[i] === 0xff) i += 1;
+      if (i >= bytes.length) break;
+      const marker = bytes[i];
+      i += 1;
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (i + 1 >= bytes.length) break;
+      const segmentLength = (bytes[i] << 8) | bytes[i + 1];
+      if (segmentLength < 2) break;
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        if (i + 7 >= bytes.length) break;
+        return {
+          height: (bytes[i + 3] << 8) | bytes[i + 4],
+          width: (bytes[i + 5] << 8) | bytes[i + 6],
+          components: bytes[i + 7],
+        };
+      }
+      i += segmentLength;
+    }
+    return null;
+  }
+
+  function buildImagePdfBytes(pageImages) {
+    const ptPerMm = 72 / 25.4;
+    const pageW = 297 * ptPerMm;
+    const pageH = 210 * ptPerMm;
+    const marginX = 11;
+    const marginTop = 10;
+    const contentW = 275;
+    const contentH = 190;
+    const encoder = new TextEncoder();
+    const chunks = [];
+    let length = 0;
+    const pushText = (text) => {
+      const bytes = encoder.encode(text);
+      chunks.push(bytes);
+      length += bytes.length;
+    };
+    const pushBytes = (bytes) => {
+      chunks.push(bytes);
+      length += bytes.length;
+    };
+    const offsets = [];
+    pushBytes(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+    const objectCount = 2 + pageImages.length * 3;
+    offsets[1] = length;
+    pushText('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+    const kids = pageImages.map((image, index) => `${3 + index * 3} 0 R`).join(' ');
+    offsets[2] = length;
+    pushText(`2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pageImages.length} >>\nendobj\n`);
+    pageImages.forEach((image, index) => {
+      const pageObj = 3 + index * 3;
+      const imageObj = pageObj + 1;
+      const contentObj = pageObj + 2;
+      const scale = Math.min(1, contentH / Math.max(image.heightMm || contentH, 1));
+      const drawW = contentW * scale;
+      const drawH = Math.min(contentH, image.heightMm || contentH) * scale;
+      const x = marginX + (contentW - drawW) / 2;
+      const y = pageH - (marginTop + drawH) * ptPerMm;
+      const colorSpace = image.components === 1 ? '/DeviceGray' : '/DeviceRGB';
+      offsets[pageObj] = length;
+      pushText(`${pageObj} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW.toFixed(4)} ${pageH.toFixed(4)}] /Resources << /XObject << /Im0 ${imageObj} 0 R >> >> /Contents ${contentObj} 0 R >>\nendobj\n`);
+      offsets[imageObj] = length;
+      pushText(`${imageObj} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${image.widthPx} /Height ${image.heightPx} /ColorSpace ${colorSpace} /BitsPerComponent 8 /Filter /DCTDecode /Length ${image.bytes.length} >>\nstream\n`);
+      pushBytes(image.bytes);
+      pushText('\nendstream\nendobj\n');
+      offsets[contentObj] = length;
+      const content = `q\n${(drawW * ptPerMm).toFixed(3)} 0 0 ${(drawH * ptPerMm).toFixed(3)} ${(x * ptPerMm).toFixed(3)} ${y.toFixed(3)} cm\n/Im0 Do\nQ\n`;
+      const contentBytes = encoder.encode(content);
+      pushText(`${contentObj} 0 obj\n<< /Length ${contentBytes.length} >>\nstream\n`);
+      pushBytes(contentBytes);
+      pushText('endstream\nendobj\n');
+    });
+    const xrefOffset = length;
+    pushText(`xref\n0 ${objectCount + 1}\n0000000000 65535 f \n`);
+    for (let obj = 1; obj <= objectCount; obj += 1) {
+      pushText(`${String(offsets[obj] || 0).padStart(10, '0')} 00000 n \n`);
+    }
+    pushText(`trailer\n<< /Size ${objectCount + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+    const out = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return out;
+  }
+
+  function showPdfProgress(total) {
+    const old = $('#pdfProgress');
+    if (old) old.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'pdfProgress';
+    wrap.className = 'pdf-progress';
+    wrap.setAttribute('role', 'status');
+    wrap.setAttribute('aria-live', 'polite');
+    wrap.innerHTML = `<div class="pdf-progress-card">` +
+      `<span class="pdf-progress-mark">${starGlyphSvg()}</span>` +
+      `<h3 class="pdf-progress-title">正在生成 PDF</h3>` +
+      `<p class="pdf-progress-text" data-pdf-progress-text>正在准备页面…</p>` +
+      `<div class="pdf-progress-bar"><div class="pdf-progress-fill" data-pdf-progress-fill></div></div>` +
+      `<p class="pdf-progress-hint">正在把每一页排成高清图像并写入 PDF，请不要关闭当前页面。</p>` +
+      `</div>`;
+    document.body.appendChild(wrap);
+    const text = wrap.querySelector('[data-pdf-progress-text]');
+    const fill = wrap.querySelector('[data-pdf-progress-fill]');
+    return {
+      update(done, totalPages, message) {
+        const pct = totalPages ? Math.min(100, Math.round((done / totalPages) * 100)) : 0;
+        if (fill) fill.style.width = `${pct}%`;
+        if (text) text.textContent = message || `正在渲染第 ${Math.min(done, totalPages)} / ${totalPages} 页…`;
+      },
+      close() { wrap.remove(); },
+    };
+  }
+
+  async function buildPdfBytes(options, onProgress) {
+    const payload = buildPdfHtml(options);
+    if (!payload.html) throw new Error('没有可导出的内容。');
+    const lib = window.htmlToImage;
+    if (!lib || typeof lib.toJpeg !== 'function') throw new Error('PDF 页面渲染组件未加载。');
+    const root = document.createElement('div');
+    root.id = 'pdfRasterRoot';
+    root.className = 'pdf-raster-root';
+    root.setAttribute('aria-hidden', 'true');
+    root.innerHTML = payload.html;
+    document.body.appendChild(root);
+    try {
+      if (document.fonts && document.fonts.ready) await document.fonts.ready;
+      const pageEls = $$('.pdf-page', root);
+      if (!pageEls.length) throw new Error('没有可导出的页面。');
+      const images = [];
+      for (let i = 0; i < pageEls.length; i += 1) {
+        if (onProgress) onProgress(i, pageEls.length);
+        await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        const el = pageEls[i];
+        const dataUrl = await lib.toJpeg(el, {
+          quality: 0.9,
+          pixelRatio: 1.5,
+          backgroundColor: '#ffffff',
+          skipFonts: true,
+          cacheBust: false,
+        });
+        if (!dataUrl || !dataUrl.startsWith('data:image/jpeg')) throw new Error(`第 ${i + 1} 页图像生成失败。`);
+        const bytes = pdfDataUrlBytes(dataUrl);
+        const info = pdfJpegInfo(bytes);
+        if (!info) throw new Error(`第 ${i + 1} 页 JPEG 解析失败。`);
+        images.push({
+          bytes,
+          widthPx: info.width,
+          heightPx: info.height,
+          components: info.components,
+          heightMm: el.getBoundingClientRect().height / (96 / 25.4),
+        });
+        if (onProgress) onProgress(i + 1, pageEls.length);
+      }
+      const pdfBytes = buildImagePdfBytes(images);
+      return {
+        title: payload.title,
+        pageCount: payload.pageCount,
+        scopeLabel: payload.scopeLabel,
+        filename: `人物星图-${safeFilePart(payload.scopeLabel || '导出')}-${dateStamp()}.pdf`,
+        bytes: pdfBytes,
+      };
+    } finally {
+      root.remove();
+    }
+  }
+
+  async function downloadPdf(options) {
+    if (pdfBusy) {
+      toast('PDF 正在生成中，请稍候…', 'info', 2200);
+      return null;
+    }
+    pdfBusy = true;
+    let progress = null;
+    try {
+      const payload = buildPdfHtml(options);
+      if (!payload.html) {
+        toast('当前没有可以生成 PDF 的内容。', 'warn');
+        return null;
+      }
+      progress = showPdfProgress(payload.pageCount);
+      const output = await buildPdfBytes(options, (done, total) => {
+        if (progress) progress.update(done, total);
+      });
+      const blob = new Blob([output.bytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = output.filename;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      toast(`PDF 已生成（${output.pageCount} 页），已开始下载。`, 'success', 3800);
+      return output;
+    } catch (err) {
+      console.error('PDF generation failed', err);
+      toast('直接生成 PDF 失败，已打开打印窗口，请选择“另存为 PDF”。', 'warn', 5200);
+      if (progress) {
+        progress.close();
+        progress = null;
+      }
+      printPdf(options);
+      return null;
+    } finally {
+      if (progress) progress.close();
+      pdfBusy = false;
+    }
   }
 
   /* =========================================================
@@ -5225,6 +5782,15 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
       case 'download-template':
         downloadTemplateCsv();
         break;
+      case 'pdf-select-all':
+        setAllPdfOptions(true);
+        break;
+      case 'pdf-clear-all':
+        setAllPdfOptions(false);
+        break;
+      case 'pdf-print':
+        savePdfPrint();
+        break;
       case 'load-demo':
         loadDemoPrompt();
         break;
@@ -5359,7 +5925,7 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
 
     on('#modeView', 'click', () => setMode('view'));
     on('#modeEdit', 'click', () => setMode('edit'));
-    on('#btnPdf', 'click', () => printPdf());
+    on('#btnPdf', 'click', () => openPdfModal());
     on('#btnData', 'click', () => openDataModal());
     on('#btnNewConstellation', 'click', () => { if (ensureEdit()) openConstellationModal(); });
     on('#demoKeep', 'click', () => {
@@ -5453,8 +6019,9 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
       const form = e.target instanceof Element ? e.target.closest('form[data-form]') : null;
       if (!form) return;
       e.preventDefault();
-      if (!ensureEdit()) { closeModal(); return; }
       const type = form.getAttribute('data-form');
+      if (type === 'pdf') { savePdfForm(); return; }
+      if (!ensureEdit()) { closeModal(); return; }
       if (type === 'constellation') saveConstellationForm();
       else if (type === 'person') savePersonForm();
       else if (type === 'relation') saveRelationForm();
@@ -5503,6 +6070,15 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
           });
         }
       }
+      if (target.matches('[data-pdf-person-filter]')) {
+        const form = $('#pdfForm');
+        if (!form) return;
+        const q = target.value.trim().toLowerCase();
+        $$('[data-pdf-person-row]', form).forEach((row) => {
+          row.hidden = !!q && !String(row.getAttribute('data-search-text') || '').includes(q);
+        });
+        return;
+      }
     });
 
     document.addEventListener('focusout', (e) => {
@@ -5542,6 +6118,18 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
         if (file) handleImportFile(file);
         target.value = '';
       }
+      if (target.matches('input[name="pdfGroups"], input[name="pdfPeople"], input[name="pdfGraph"]')) {
+        if (state.modal && state.modal.type === 'pdf') {
+          const options = readPdfFormOptions();
+          state.modal.groupIds = options.groups;
+          state.modal.peopleIds = options.people;
+          state.modal.graph = options.graph;
+          state.modal.error = '';
+        }
+        modalError('');
+        updatePdfSummary();
+        return;
+      }
     });
 
     document.addEventListener('keydown', (e) => {
@@ -5566,7 +6154,7 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'p' || e.key === 'P')) {
         e.preventDefault();
-        printPdf();
+        openPdfModal();
         return;
       }
       if (e.key === 'Tab' && state.modal) { trapModalFocus(e); return; }
@@ -5636,6 +6224,9 @@ button.relation-person:hover { color: var(--cyan); text-decoration: underline; t
     openRelationModal,
     openPdf: printPdf,
     printPdf,
+    openPdfModal,
+    buildPdfBytes,
+    downloadPdf,
     buildPdfHtml,
     buildAllCsv,
     handleAction,
